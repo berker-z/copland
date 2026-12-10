@@ -29,16 +29,20 @@
   description = "copland-daemon, copland-box and copland-tray, their home-manager module, and a dev shell for the GPUI box";
 
   # Pinned to revs, not just locked, so `nix flake update` cannot move them
-  # (AGENTS.md: pins move only when forced). crane is v0.24.0 and has no
-  # inputs of its own; it builds with the nixpkgs above.
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/624af665418d3c65d544145b4d34ad696439570e";
+  # (AGENTS.md: pins move only when forced). nixpkgs is a nixos-26.11 rev,
+  # the release the maintainer's systems run: the cached dependencies are
+  # compiled against its glibc, and a host on an older one could not link
+  # the box on top of them. It moves with those systems, once a release.
+  # crane is v0.24.0 and has no inputs of its own; it builds with the
+  # nixpkgs above.
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/4d32be5ef474bfdd57d7074c70e61e1f029b62af";
   inputs.crane.url = "github:ipetkov/crane/692f7e9ef2ece8125b466f66f2af532b3edaed0d";
   # For the checks only: the home-manager module (nix/hm-module.nix) is
-  # evaluated in a home configuration of its own (nix/checks.nix). Master
-  # of the same week as the nixpkgs above, built with that nixpkgs. A user's
+  # evaluated in a home configuration of its own (nix/checks.nix). Its
+  # release-26.11 branch, to match the nixpkgs above, built with it. A user's
   # configuration brings its own home-manager; this one never reaches it.
   inputs.home-manager = {
-    url = "github:nix-community/home-manager/079a3b5d1aa6a719920a51316253b7d6dd22738d";
+    url = "github:nix-community/home-manager/2020811f261f0a8257e5da64fcff740fb11e6b2e";
     inputs.nixpkgs.follows = "nixpkgs";
   };
 
