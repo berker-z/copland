@@ -149,10 +149,11 @@ db.exec(`DELETE FROM agent_hosts WHERE user_id = 'ops'`);
 /* A run's host. */
 const startRun = (viewer: Viewer, body: unknown) =>
   postRun(new Request("http://x/api/runs", { method: "POST", body: JSON.stringify(body) }), env, viewer, new Changes());
+db.exec(`UPDATE agent_hosts SET enabled = 1 WHERE user_id = 'dev' AND hostname = 'laptop'`);
 const started = (await (await startRun(dev, { client: "claude", host: "Laptop" })).json()) as { run: { host: string | null } };
 t("a run started with a host says it, as a hostname", started.run.host === "laptop");
-const plain = (await (await startRun(dev, { client: "claude" })).json()) as { run: { host: string | null } };
-t("a run started without one has none", plain.run.host === null);
+const plain = (await (await startRun(samToken, { client: "claude" })).json()) as { run: { host: string | null } };
+t("a person's run started without one has none", plain.run.host === null);
 t("a run's host that isn't a hostname is refused", (await status(() => startRun(dev, { host: "not a host" }))) === 400);
 
 /* What the owner reads. */

@@ -39,6 +39,7 @@ export const ROUTE_COVERAGE: Record<string, Coverage> = {
   "POST /api/agents": { skip: "browser: making an agent is its owner's, in settings or on the OAuth consent page" },
   "PATCH /api/agents/:id": { skip: "browser: an agent never widens itself" },
   "DELETE /api/agents/:id": { skip: "browser: settings › agents" },
+  "PUT /api/agents/:id/hosts/:hostname": { tools: ["switch_box"] },
   "PUT /api/agents/:id/avatar": { skip: "browser: a picture is cropped and uploaded in settings" },
   "DELETE /api/agents/:id/avatar": { skip: "browser: settings › agents" },
   "PUT /api/agents/:id/boards/:boardId": { skip: "browser: only the owner puts an agent on a board" },

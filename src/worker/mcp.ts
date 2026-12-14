@@ -1359,6 +1359,27 @@ const TOOLS: Tool[] = [
     },
   },
   {
+    name: "switch_box",
+    title: "Turn one of your agent's boxes on or off",
+    description:
+      "Choose which box (a machine whose daemon reports for one of your agents) runs that agent's work. Every box is off until you turn it on, and one is on at a time: on: true turns this box on and the agent's other boxes off in the same write; on: false turns it off. A box that is off is held: its daemon stays connected but starts no run, and Copland refuses a run of the agent's from it. agent is the agent's name or handle (\"dev\" or \"@you/dev\"); hostname is the box's, as the agent's page or /wired lists it. Only the agent's owner may, from their own connection: an agent's connection is refused, its own boxes included. Refused for a box that has never reported. Returns { hosts }: the agent's boxes, each with hostname, version, capabilities, first and last reported, live (a socket from it right now) and on.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        agent: { type: "string", description: "Your agent's name or handle, e.g. dev or @you/dev" },
+        hostname: { type: "string", description: "The box's hostname" },
+        on: { type: "boolean", description: "true turns it on (and the agent's other boxes off), false turns it off" },
+      },
+      required: ["agent", "hostname", "on"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    async run(args, ctx) {
+      const agent = encodeURIComponent(String(args.agent).replace(/^@?[^/]*\//, ""));
+      return ctx.call("PUT", `/api/agents/${agent}/hosts/${encodeURIComponent(String(args.hostname))}`, { on: args.on });
+    },
+  },
+  {
     name: "claim_task",
     title: "Claim a task",
     description: `Take a task: the way to start work on it, for everyone. Needs the editor role and a read and write connection. Over a supervised run's connection (something launched you through it) the claim is that run's; over any other connection it is this connection's interactive run, which the first claim makes (whoami shows it then). An unassigned task is assigned to you; one assigned to you (with or without others) is fine; one assigned only to others is refused, as is a closed task. A task has at most one live claim: refused while another run or chat session holds it, replaced once that claim lapses or its run ends; claiming again with the same run just renews it. Moves the task to the board's first active stage unless it is in one already, and its parents follow (see the guide). The claim lasts while this connection keeps calling (any call renews it; in Claude Code the heartbeat hook does on every tool use) and lapses after ${RUN_LEASE_MS / 60_000} quiet minutes for a supervised run, ${INTERACTIVE_LEASE_MS / 60_000} for an interactive one; it ends when the run finishes, the task closes or moves to blocked, or you come off its assignees, and with release_task. Returns { claimed: summary } (with claimed_by, run and run_kind), plus also_moved for parents that moved. A task waits for the tasks it depends on: it can't be claimed while any of them is open, except by the supervised run holding its story (its lane) when each open one is a task of the same story with its work pushed (an open or draft PR, or a branch), which is how a lane stacks its PRs. A story's tasks belong to the run that holds the story: while another run or chat session has a live claim on its open parent story, a task is refused. A refusal says why in its first words, "Not claimed (closed)", "(assigned_elsewhere)", "(claimed)", "(waiting)" or "(lane)", and what to do instead: on a task that isn't yours you can still answer in its comments.`,

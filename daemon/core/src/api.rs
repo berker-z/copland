@@ -649,6 +649,10 @@ pub struct OnAccount<'a> {
 /// `src/domain/runs.ts`): the owner's live runs on it, from any machine, are at `account_cap`.
 pub const ACCOUNT_FULL: &str = "account_full";
 
+/// Why `POST /api/runs` refuses an agent's run from a box its owner hasn't turned on, or from a
+/// launcher that named none (COPL-263).
+pub const HOST_OFF: &str = "host_off";
+
 /// What `POST /api/runs` is sent: the client, the machine the run starts on (COPL-179) when
 /// there is a name for it, and its runtime account with this daemon's cap when it is one to share
 /// across machines (COPL-234).
@@ -1196,7 +1200,7 @@ mod tests {
         let route = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../src/worker/routes/runs.ts")).unwrap();
         assert!(route.contains("body.account") && route.contains("body.account_cap"));
         let runs = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../src/domain/runs.ts")).unwrap();
-        assert!(runs.contains(&format!("RUN_START_REFUSALS = [\"{ACCOUNT_FULL}\"]")));
+        assert!(runs.contains(&format!("RUN_START_REFUSALS = [\"{ACCOUNT_FULL}\", \"{HOST_OFF}\"]")));
         assert!(runs.contains("export const ACCOUNT_CAP_MAX = 100;"));
     }
 

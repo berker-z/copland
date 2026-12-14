@@ -2,7 +2,8 @@
    Where each agent runs (COPL-135; migrations/0036_agent_hosts.sql,
    domain/hosts.ts).
    ----------------------------------------------------------------------------
-     PUT /api/hosts/self   { hostname, version, capabilities } → { host }
+     PUT /api/hosts/self                    { hostname, version, capabilities } → { host }
+     PUT /api/agents/:id/hosts/:hostname    { on } → { hosts }: the owner's switch (COPL-263)
 
    An agent's daemon reports the machine it runs on, with the agent's own
    token, at startup and whenever any of it changes: the hostname, the box's
@@ -18,12 +19,22 @@
    The owner reads them on the agent's page (GET /api/agents, agentHosts
    below), each with whether a socket from it is live right now, and the
    flag for one agent live on two hosts at once (live.ts liveHosts).
+
+   Which box runs the agent is the owner's choice (COPL-263,
+   migrations/0046_host_switch.sql): every box is off until they turn it
+   on, and turning one on turns the agent's others off in the same write,
+   so at most one is on. Only the owner switches, from the app or with
+   their own token, never the agent. The agent hears it on its socket
+   ("agents"), so its daemons read the switch again at once: on GET
+   /api/me, which says whether the box its request names (HOST_HEADER) is
+   on, and on the report's answer here. A box that is off is held, and
+   POST /api/runs refuses an agent's run from it (hostIsOn).
    ========================================================================== */
 
-import { liveOnTwoHosts, MAX_HOSTS, parseHostReport, type HostCapabilities } from "@/domain/hosts";
+import { liveOnTwoHosts, MAX_HOSTS, parseHostname, parseHostReport, type HostCapabilities } from "@/domain/hosts";
 import type { AgentHost, Viewer } from "@/domain/types";
 import type { Env } from "../env";
-import { badRequest, forbidden, json, nowIso, readJson } from "../http";
+import { badRequest, forbidden, json, notFound, nowIso, readJson } from "../http";
 import { liveHosts, type Changes } from "../live";
 
 interface HostRow {
@@ -33,6 +44,7 @@ interface HostRow {
   capabilities: string;
   first_reported_at: string;
   last_reported_at: string;
+  enabled: number;
 }
 
 const toHost = (row: HostRow, live: boolean): AgentHost => ({
@@ -42,6 +54,7 @@ const toHost = (row: HostRow, live: boolean): AgentHost => ({
   firstReportedAt: row.first_reported_at,
   lastReportedAt: row.last_reported_at,
   live,
+  on: row.enabled === 1,
 });
 
 /** PUT /api/hosts/self: the agent's daemon says where it runs. See the header. */
@@ -78,6 +91,7 @@ export async function putOwnHost(request: Request, env: Env, viewer: Viewer, cha
     .bind(viewer.user.id, hostname)
     .first<HostRow>();
   if (!row) throw new Error("Host upsert reported success but no row");
+  /* The answer says whether this box is on, so a daemon that just reported knows. */
   const { live: _live, ...host } = toHost(row, false);
   return json({ host });
 }
@@ -115,4 +129,60 @@ export async function agentHosts(
       ];
     }),
   );
+}
+
+/**
+ * Whether an agent's box is on (COPL-263). False for a box that never
+ * reported, and for no hostname at all (a launcher too old to name one).
+ */
+export async function hostIsOn(db: D1Database, agentId: string, hostname: string | null): Promise<boolean> {
+  if (!hostname) return false;
+  const row = await db
+    .prepare(`SELECT enabled FROM agent_hosts WHERE user_id = ?1 AND hostname = ?2`)
+    .bind(agentId, hostname)
+    .first<{ enabled: number }>();
+  return row?.enabled === 1;
+}
+
+/**
+ * PUT /api/agents/:id/hosts/:hostname { on }: the owner turns one of their
+ * agent's boxes on, and the agent's others off in the same write, or turns
+ * it off. :id is the agent's id or its name ("dev" for @sam/dev). From the
+ * app or the owner's own token (mine(null) keeps agents out). The agent
+ * hears it on its socket, so its daemons read the switch at once, and the
+ * owner's tabs refetch. Answers with the agent's boxes as GET /api/agents
+ * has them.
+ */
+export async function putAgentHost(
+  request: Request,
+  env: Env,
+  viewer: Viewer,
+  agent: string,
+  hostname: string,
+  changes: Changes,
+): Promise<Response> {
+  if (viewer.agent) throw forbidden("Only an agent's owner turns its boxes on or off");
+  const body = await readJson(request);
+  if (typeof body.on !== "boolean") throw badRequest("`on` must be true or false");
+  const db = env.DB;
+  const found = await db
+    .prepare(
+      `SELECT u.id FROM users u JOIN agents a ON a.user_id = u.id
+        WHERE u.owner_id = ?1 AND u.disabled_at IS NULL AND (u.id = ?2 OR a.name = ?3)`,
+    )
+    .bind(viewer.user.id, agent, agent.replace(/^@?[^/]*\//, "").toLowerCase())
+    .first<{ id: string }>();
+  if (!found) throw notFound("No such agent of yours");
+  const name = parseHostname(decodeURIComponent(hostname));
+  const exists =
+    name && (await db.prepare(`SELECT 1 FROM agent_hosts WHERE user_id = ?1 AND hostname = ?2`).bind(found.id, name).first());
+  if (!exists) throw notFound("That agent has no box by that name; a box is listed once its daemon reports");
+  /* One on per agent: on is this one alone, off is this one off. */
+  await (body.on
+    ? db.prepare(`UPDATE agent_hosts SET enabled = (hostname = ?2) WHERE user_id = ?1`).bind(found.id, name)
+    : db.prepare(`UPDATE agent_hosts SET enabled = 0 WHERE user_id = ?1 AND hostname = ?2`).bind(found.id, name)
+  ).run();
+  changes.notify([found.id, viewer.user.id], "agents");
+  const hosts = (await agentHosts(env, viewer.user.id, [found.id])).get(found.id)?.hosts ?? [];
+  return json({ hosts });
 }

@@ -7,6 +7,28 @@ remote migrations, Worker). By hand: `npm run deploy`.
 
 ## Next session
 
+### Which box runs each agent (COPL-262)
+
+Daemons are too eager to leave running, so the switch moves from each
+machine's config into Copland: every box an agent reports is off until its
+owner turns it on, one on per agent, and a box that is off is held. Once all
+of it is in, the daemon runs as an always-on service on every machine.
+
+- [x] The switch on the server (COPL-263, migration 0046,
+      `PUT /api/agents/:id/hosts/:hostname`, MCP `switch_box`): every box
+      starts off, existing ones included, turning one on turns the agent's
+      others off, and `POST /api/runs` refuses an agent's run from a box
+      that is off, or one that names none, as `host_off`. The agent reads
+      its switch on `GET /api/me` (its daemon's `x-copland-host`) and on its
+      host report's answer.
+- [ ] Turning a box off asks its running session to hand off, and stops it
+      after 15 minutes (COPL-264).
+- [ ] The daemon is held while its box is off, and stops a run when told
+      (COPL-265).
+- [ ] A task picked up on another box continues from the pushed branch and
+      the handoff (COPL-266).
+- [ ] The switches on /wired, under the power lines (COPL-267).
+
 ### Desk (proof of concept, COPL-246)
 
 A chat in the app, backed by a small model, that reads boards and steers

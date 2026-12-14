@@ -108,6 +108,7 @@ import { badRequest, conflict, forbidden, json, notFound, nowIso, readJson } fro
 import { claimedBy, deathOf, putBack } from "../deadRuns";
 import type { Changes } from "../live";
 import { boardAudience, bumped, bumpStatement, taskChange, versionOf } from "../repo/boards";
+import { hostIsOn } from "./hosts";
 import { releaseRunLocks } from "./mergeLock";
 import { claimUntil, correctSweptStatement, finishRunStatements, findRun, interactiveRun, LIVE_CLAIM, recordUsageStatement } from "../repo/runs";
 import { bottomRank, eventStatement, findTask, listStages } from "../repo/tasks";
@@ -200,6 +201,8 @@ const accountRuns = (account: number, since: number, owner: number) => `runs r J
  * lets go at once on it: with a cap, the run is refused (409 account_full,
  * saying how many are going and where) while the owner's live runs on that
  * account, across the person and all their agents and machines, are at it.
+ * An agent's run is refused (409 host_off) unless `host` names the box its
+ * owner turned on (COPL-263, routes/hosts.ts).
  */
 export async function postRun(request: Request, env: Env, viewer: Viewer, changes: Changes): Promise<Response> {
   const access = viewer.access;
@@ -223,6 +226,15 @@ export async function postRun(request: Request, env: Env, viewer: Viewer, change
     throw badRequest(`\`account_cap\` must be a whole number from 1 to ${ACCOUNT_CAP_MAX}`);
   }
   if (cap !== null && account === null) throw badRequest("`account_cap` caps an `account`; send the account with it");
+  /* An agent runs only on the box its owner turned on (COPL-263); a launcher that names none is too old to say. */
+  if (viewer.agent && !(await hostIsOn(env.DB, viewer.user.id, host))) {
+    throw conflict(
+      host
+        ? `${host} is off for @${viewer.user.handle}: its owner turns on the box that runs it, on /wired`
+        : `@${viewer.user.handle} runs only on the box its owner turned on, and this launcher named none: update it`,
+      "host_off" satisfies RunStartRefusal,
+    );
+  }
   const { secret, hash } = await mint(RUN_PREFIX);
   const id = crypto.randomUUID();
   const live = new Date(Date.now() - RUN_LEASE_MS).toISOString();

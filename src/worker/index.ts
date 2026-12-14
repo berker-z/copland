@@ -96,7 +96,7 @@ import {
 } from "./routes/runs";
 import { getInbox, postInboxDismiss, postInboxRead } from "./routes/inbox";
 import { getRecipients, postMessage } from "./routes/messages";
-import { putOwnHost } from "./routes/hosts";
+import { putAgentHost, putOwnHost } from "./routes/hosts";
 import { getDevice, postDeviceApprove, postDeviceDeny, postDevicePoll, postDeviceStart, sweepDeviceRequests } from "./routes/device";
 import { deleteOwnToken, deleteToken, getTokens, postToken, SELF_REVOKE_PATH } from "./routes/tokens";
 import { handleIntegration, isIntegrationPath } from "./integrations";
@@ -145,7 +145,7 @@ function mine(grant: AgentGrant | null, handler: (ctx: Ctx, params: Params) => P
 
 const api = new Router<Ctx>()
   /* An agent's own: who it is and whom it acts for. */
-  .on("GET", "/api/me", ({ env, viewer }) => getMe(env, viewer))
+  .on("GET", "/api/me", ({ request, env, viewer }) => getMe(env, viewer, request))
   .on("PATCH", "/api/me", mine(null, ({ request, env, viewer, changes }) => patchMe(request, env, viewer, changes)))
   .on("PUT", "/api/me/avatar", mine(null, ({ request, env, viewer, changes }) => putAvatar(request, env, viewer, changes)))
   .on("DELETE", "/api/me/avatar", mine(null, ({ env, viewer, changes }) => deleteAvatar(env, viewer, changes)))
@@ -196,6 +196,10 @@ const api = new Router<Ctx>()
   .on("GET", "/api/agents", mine(null, ({ env, viewer }) => getAgents(env, viewer)))
   .on("POST", "/api/agents", mine(null, ({ request, env, viewer, changes }) => postAgent(request, env, viewer, changes)))
   .on("PATCH", "/api/agents/:id", mine(null, ({ request, env, viewer, changes }, { id }) => patchAgent(request, env, viewer, id, changes)))
+  /* Which box runs it (COPL-263): the owner's, from the app or their own token; never the agent. */
+  .on("PUT", "/api/agents/:id/hosts/:hostname", mine(null, ({ request, env, viewer, changes }, { id, hostname }) =>
+    putAgentHost(request, env, viewer, id, hostname, changes),
+  ))
   .on("DELETE", "/api/agents/:id", mine(null, ({ env, viewer, changes }, { id }) => deleteAgent(env, viewer, id, changes)))
   .on(
     "PUT",

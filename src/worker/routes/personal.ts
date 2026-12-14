@@ -4,11 +4,13 @@
    ========================================================================== */
 
 import { isSettingKey, isVaultName, parseSetting, settingsProblem, type Settings } from "@/domain/settings";
+import { HOST_HEADER, parseHostname } from "@/domain/hosts";
 import type { Me, Viewer } from "@/domain/types";
 import type { Env } from "../env";
 import { badRequest, json, readJson } from "../http";
 import type { Changes } from "../live";
 import { readSettings } from "../repo/settings";
+import { hostIsOn } from "./hosts";
 import { inboxIdFor, signupMode } from "../repo/users";
 import { listVault, removeVault, sealVault } from "../vault";
 
@@ -18,7 +20,7 @@ import { listVault, removeVault, sealVault } from "../vault";
  * that token may do (`access`), so a client can refuse a read-only one up
  * front; never its id or secret.
  */
-export async function getMe(env: Env, viewer: Viewer): Promise<Response> {
+export async function getMe(env: Env, viewer: Viewer, request?: Request): Promise<Response> {
   const a = viewer.access;
   const access: Pick<Me, "access"> = a
     ? {
@@ -36,12 +38,15 @@ export async function getMe(env: Env, viewer: Viewer): Promise<Response> {
     const onIt = await env.DB.prepare(`SELECT 1 FROM board_members WHERE board_id = ?1 AND user_id = ?2`)
       .bind(inbox, viewer.user.id)
       .first();
+    /* Its daemon names its box on every call; say whether the owner has it on (COPL-263). */
+    const hostname = parseHostname(request?.headers.get(HOST_HEADER));
     const me: Me = {
       user: viewer.user,
       inboxId: onIt ? inbox : null,
       signup: signupMode(env),
       owner: viewer.agent.owner,
       ...access,
+      ...(hostname ? { host: { hostname, on: await hostIsOn(env.DB, viewer.user.id, hostname) } } : {}),
     };
     return json(me);
   }
