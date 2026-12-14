@@ -34,6 +34,7 @@ import { sweepStaleRuns } from "./deadRuns";
 import type { Env } from "./env";
 import { housekeep } from "./housekeeping";
 import { errorResponse, HttpError, notFound } from "./http";
+import { connectDesk } from "./desk";
 import { Changes, connectLive } from "./live";
 import { Router, type Params } from "./router";
 import { deleteInvite, getInvites, getUsers, patchUser, postInvite } from "./routes/admin";
@@ -116,8 +117,9 @@ import {
 import { deleteVault, getMe, getSettings, getVault, patchSettings, putVault } from "./routes/personal";
 import { resolveViewer } from "./viewer";
 
-/* The Durable Object class must be exported from the entry module. */
+/* The Durable Object classes must be exported from the entry module. */
 export { LiveHub } from "./live";
+export { Desk } from "./desk";
 
 interface Ctx {
   request: Request;
@@ -149,6 +151,8 @@ const api = new Router<Ctx>()
   /* Not mine(grant): an agent's token lands in the agent's own hub and
      hears only what is sent to the agent (live.ts). */
   .on("GET", "/api/live", ({ request, env, url, viewer }) => connectLive(request, env, url, viewer))
+  /* Desk's chat (desk.ts, COPL-253): a person's own, in the app only, never a token. */
+  .on("GET", "/api/desk/live", mine(null, ({ request, env, url, viewer, ctx }) => connectDesk(request, env, ctx, url, viewer)))
   /* Not mine(grant): an agent's inbox is its own, not its owner's. */
   .on("GET", "/api/inbox", ({ env, viewer, url }) => getInbox(env, viewer, url))
   .on("POST", "/api/inbox/read", ({ request, env, viewer, changes }) => postInboxRead(request, env, viewer, changes))
@@ -458,9 +462,10 @@ async function handleAuth(request: Request, env: Env, url: URL): Promise<Respons
 /**
  * One API request as a viewer: the route, then live updates if it worked.
  * /api requests and the MCP tools' in-process calls both come through here,
- * so a read-only token is refused the same way on either path.
+ * so a read-only token is refused the same way on either path, and so do
+ * Desk's tool calls (desk.ts), which import it from here.
  */
-async function runApi(
+export async function runApi(
   env: Env,
   ctx: ExecutionContext,
   request: Request,

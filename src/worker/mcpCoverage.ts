@@ -30,6 +30,9 @@ export const ROUTE_COVERAGE: Record<string, Coverage> = {
   "GET /api/live": {
     skip: "browser: a tab's WebSocket for live updates (the daemon's too, with its token); tool writes are broadcast to it",
   },
+  "GET /api/desk/live": {
+    skip: "browser: the Desk chat pane's WebSocket; Desk itself calls the MCP's tools in-process (desk.ts)",
+  },
 
   /* Agents are set up by their owner, in the app; a token is refused on all of these. */
   "GET /api/agents": { skip: "browser: settings › agents, owner only" },

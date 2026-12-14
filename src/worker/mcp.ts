@@ -278,26 +278,48 @@ async function answer(raw: unknown, ctx: Ctx, onClient: (name: string) => Promis
       return ok({ tools: TOOLS.map(({ run: _run, ...tool }) => tool) });
     case "tools/call": {
       const name = String(message.params?.name ?? "");
-      const tool = TOOLS.find((t) => t.name === name);
-      if (!tool) return fail(-32602, `Unknown tool: ${name}`);
-      const args = (message.params?.arguments ?? {}) as Record<string, unknown>;
-      const problems = checkArgs(tool, args);
-      if (problems.length) {
-        return ok({ content: [{ type: "text", text: `${name}: ${problems.join(" ")}` }], isError: true });
-      }
-      try {
-        const result = await tool.run(args, ctx);
-        return ok({
-          content: [{ type: "text", text: typeof result === "string" ? result : JSON.stringify(result, null, 2) }],
-        });
-      } catch (error) {
-        /* A refused or invalid action is the tool's answer, not a protocol failure. */
-        return ok({ content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }], isError: true });
-      }
+      if (!TOOLS.some((t) => t.name === name)) return fail(-32602, `Unknown tool: ${name}`);
+      const { text, isError } = await runTool(name, message.params?.arguments ?? {}, ctx);
+      return ok({ content: [{ type: "text", text }], ...(isError ? { isError: true } : {}) });
     }
     default:
       return fail(-32601, `Method not found: ${message.method}`);
   }
+}
+
+/**
+ * One tool call as `ctx.viewer`, in-process: the arguments held to its
+ * schema, then the tool, which reaches the app through `ctx.call`. A refused
+ * or invalid action is the tool's answer (isError), not a failure. What
+ * /mcp's tools/call runs, and what Desk's model calls (desk.ts, COPL-253).
+ */
+export async function runTool(name: string, rawArgs: unknown, ctx: ToolContext): Promise<{ text: string; isError: boolean }> {
+  const tool = TOOLS.find((t) => t.name === name);
+  if (!tool) return { text: `Unknown tool: ${name}`, isError: true };
+  const problems = checkArgs(tool, rawArgs);
+  if (problems.length) return { text: `${name}: ${problems.join(" ")}`, isError: true };
+  try {
+    const result = await tool.run(rawArgs as Record<string, unknown>, ctx);
+    return { text: typeof result === "string" ? result : JSON.stringify(result, null, 2), isError: false };
+  } catch (error) {
+    return { text: error instanceof Error ? error.message : String(error), isError: true };
+  }
+}
+
+/** A tool as a model is offered it: name, description and JSON Schema arguments. */
+export interface ToolDefinition {
+  name: string;
+  description: string;
+  inputSchema: Tool["inputSchema"];
+}
+
+/** These tools' definitions, in the order asked for; a name that is no tool throws. */
+export function toolDefinitions(names: readonly string[]): ToolDefinition[] {
+  return names.map((name) => {
+    const tool = TOOLS.find((t) => t.name === name);
+    if (!tool) throw new Error(`No tool called ${name}`);
+    return { name: tool.name, description: tool.description, inputSchema: tool.inputSchema };
+  });
 }
 
 /**
@@ -363,11 +385,13 @@ function typeProblem(schema: Schema, value: unknown): string | null {
 
 /* ------------------------------------------------------------ the world --- */
 
-interface Ctx {
+/** Who a tool runs as, how it reaches the API, and the origin its links use. */
+export interface ToolContext {
   viewer: Viewer;
   call: ApiCall;
   origin: string;
 }
+type Ctx = ToolContext;
 
 /**
  * Boards (all, or the one asked for) as they show: open tasks, those closed

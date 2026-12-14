@@ -11,10 +11,19 @@ remote migrations, Worker). By hand: `npm run deploy`.
 
 A chat in the app, backed by a small model, that reads boards and steers
 agents. It ends in a keep-or-drop call (COPL-248), so it is built to be
-removable: its agent and its tables come out with one migration.
+removable: its agent and its tables come out with one migration, and the
+`Desk` object with a `deleted_classes` migration in `wrangler.jsonc`.
 
 - [x] Every person has a `/desk` agent, made on first use (COPL-252,
       `src/worker/repo/desk.ts`).
+- [x] A Desk Durable Object per person on Pi Durable, with the MCP's tools
+      (COPL-253, `src/worker/desk.ts`). Tried against `vite` dev with the
+      real model: a question, one `list_boards`, an answer.
+- [ ] Not tried deployed: the Worker bundle grows to about 850 KB gzipped
+      with the Pi packages, under the Free plan's 3 MB, and the `AI`
+      binding and the new `v2` Durable Object migration need a deploy.
+- [ ] Desk's transcript only grows. "New chat" (a Pi reset) starts a fresh
+      context; nothing compacts or trims old ones yet.
 - [ ] Nothing merged yet: the branches `copl-252-…` onwards are stacked.
 
 ### Phones and small screens

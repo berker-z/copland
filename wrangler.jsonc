@@ -45,10 +45,21 @@
   // Live updates: one hub object per user, holding that user's open tabs
   // (worker/live.ts). SQLite-backed because that is what new classes get; it
   // stores nothing.
+  // Desk (worker/desk.ts, COPL-253, a proof of concept): one chat per user,
+  // kept by Pi Durable in the object's own SQLite (tables prefixed pi_).
   "durable_objects": {
-    "bindings": [{ "name": "LIVE", "class_name": "LiveHub" }]
+    "bindings": [
+      { "name": "LIVE", "class_name": "LiveHub" },
+      { "name": "DESK", "class_name": "Desk" }
+    ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["LiveHub"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["LiveHub"] },
+    { "tag": "v2", "new_sqlite_classes": ["Desk"] }
+  ],
+
+  // Workers AI, for Desk's model (gpt-oss-120b, which the Free plan allows).
+  "ai": { "binding": "AI" },
 
   // Nothing here is a secret. GOOGLE_CLIENT_SECRET and VAULT_KEY are set with
   // `wrangler secret put` (and .dev.vars locally). See .dev.vars.example.

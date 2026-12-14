@@ -105,6 +105,91 @@ t("an agent of theirs already called desk is not taken over", await throws(() =>
 
 t("nobody names their own agent desk", await throws(() => parseName("desk")) && !(await throws(() => parseName("desker"))));
 
+/* --- Desk's tools (COPL-253): the MCP's own, as the Desk agent, through the routes --- */
+const { DESK_TOOLS, DESK_WRITES, deskLines, parseDeskSay, DESK_MESSAGE_MAX } = await import("../src/domain/desk.ts");
+const { apiRequest, CallError, runTool, toolDefinitions } = await import("../src/worker/mcp.ts");
+const { getBoard } = await import("../src/worker/routes/boards.ts");
+const { getTask, patchTask } = await import("../src/worker/routes/tasks.ts");
+const { postComment } = await import("../src/worker/routes/comments.ts");
+const { asVia, requireWriteScope } = await import("../src/worker/tokens.ts");
+type Viewer = import("../src/domain/types.ts").Viewer;
+
+const mcpSource = (await import("node:fs")).readFileSync("src/worker/mcp.ts", "utf8");
+t("every Desk tool is an MCP tool", toolDefinitions(DESK_TOOLS).length === DESK_TOOLS.length && DESK_TOOLS.every((n) => mcpSource.includes(`name: "${n}",`)));
+t(
+  "Desk has no tool to claim, run, create or delete",
+  !DESK_TOOLS.some((n) => /claim|release|heartbeat|finish_run|create_|delete_|write_|set_/.test(n)),
+);
+t("its writes are marked, so a crash never runs one twice", ["comment_on_task", "move_task", "update_task", "send_message"].every((n) => DESK_WRITES.has(n)) && !DESK_WRITES.has("get_task"));
+
+db.exec(`
+  INSERT INTO stages (id, board_id, name, position, category) VALUES ('s5a', 'b5', 'todo', 0, 'todo'), ('s5b', 'b5', 'doing', 1, 'active'),
+    ('s2a', 'b2', 'todo', 0, 'todo'), ('s2b', 'b2', 'doing', 1, 'active');
+  INSERT INTO tasks (id, board_id, number, title, stage_id, created_by) VALUES ('t5', 'b5', 1, 'Fix it', 's5a', 'sam'), ('t2', 'b2', 1, 'Ada''s', 's2a', 'ada');
+`);
+await joinDeskBoards(real, fresh, new Changes());
+const routesEnv = { DB: real } as unknown as Parameters<typeof getTask>[0];
+const routes: Array<[string, RegExp, (v: Viewer, r: Request, m: RegExpExecArray) => Promise<Response>]> = [
+  ["GET", /^\/api\/tasks\/([^/]+)$/, (v, _r, m) => getTask(routesEnv, v, m[1])],
+  ["GET", /^\/api\/boards\/([^/]+)$/, (v, _r, m) => getBoard(routesEnv, v, m[1])],
+  ["PATCH", /^\/api\/tasks\/([^/]+)$/, (v, r, m) => patchTask(r, routesEnv, v, m[1], new Changes())],
+  ["POST", /^\/api\/tasks\/([^/]+)\/comments$/, (v, r, m) => postComment(r, routesEnv, v, m[1], new Changes())],
+];
+const caller = (viewer: Viewer) => async <T>(method: string, path: string, body?: unknown): Promise<T> => {
+  const request = apiRequest(new URL(path, "https://x.test"), method, body);
+  for (const [m, re, run] of routes) {
+    const match = m === method ? re.exec(path) : null;
+    if (!match) continue;
+    try {
+      requireWriteScope(viewer, method);
+      const response = await run(viewer, request, match);
+      return (await response.json()) as T;
+    } catch (error) {
+      const e = error as { message: string; status?: number };
+      throw new CallError(e.message, e.status ?? 500, null);
+    }
+  }
+  throw new CallError(`no route in the check for ${method} ${path}`, 404, null);
+};
+const deskAs = (await deskViewer(real, fresh))!;
+const asDesk = (name: string, args: Record<string, unknown>) =>
+  asVia("Desk", () => runTool(name, args, { viewer: deskAs, call: caller(deskAs), origin: "https://x.test" }));
+
+const moved = await asDesk("move_task", { task: "NEW-1", stage: "doing" });
+t("Desk moves a card on its owner's board", !moved.isError && (db.prepare(`SELECT stage_id FROM tasks WHERE id = 't5'`).get() as { stage_id: string }).stage_id === "s5b");
+const event = db.prepare(`SELECT actor_id, via FROM events WHERE task_id = 't5' ORDER BY rowid DESC LIMIT 1`).get() as { actor_id: string; via: string } | undefined;
+t("history says it was the Desk agent, via Desk", event?.actor_id === fresh.id && event?.via === "Desk");
+const said = await asDesk("comment_on_task", { task: "NEW-1", text: "On it" });
+const comment = db.prepare(`SELECT author_id FROM comments WHERE task_id = 't5' ORDER BY rowid DESC LIMIT 1`).get() as { author_id: string } | undefined;
+t("Desk comments as itself", !said.isError && comment?.author_id === fresh.id);
+const refused = await asDesk("move_task", { task: "ADA-1", stage: "doing" });
+t("where its owner is a viewer, the route refuses Desk's move", refused.isError && /editor/.test(refused.text) && (db.prepare(`SELECT stage_id FROM tasks WHERE id = 't2'`).get() as { stage_id: string }).stage_id === "s2a");
+const badArgs = await asDesk("move_task", { task: "NEW-1", column: "doing" });
+t("bad arguments come back as the tool's answer", badArgs.isError && /Unknown argument/.test(badArgs.text));
+t("a tool outside the MCP is refused", (await runTool("nope", {}, { viewer: deskAs, call: caller(deskAs), origin: "" })).isError);
+
+/* --- the chat as the pane draws it --- */
+t("a message is trimmed and capped", parseDeskSay({ text: "  hi " }) === "hi" && (await throws(() => parseDeskSay({ text: "x".repeat(DESK_MESSAGE_MAX + 1) }))) && (await throws(() => parseDeskSay({ text: " " }))));
+const view = {
+  entries: [
+    { id: "1", kind: "pi.user", model: [{ role: "user", content: "Move NEW-1 to doing" }] },
+    { id: "2", kind: "pi.system", model: [{ role: "system", content: "prompt" }] },
+    { id: "3", kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "thinking", text: "hm" }, { type: "toolCall", id: "c1", name: "move_task", arguments: { task: "NEW-1", stage: "doing" } }] }] },
+    { id: "4", kind: "pi.tool-result", model: [{ role: "toolResult", toolCallId: "c1", toolName: "move_task", content: [{ type: "text", text: "{}" }], isError: false }] },
+    { id: "5", kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "text", text: "Moved NEW-1 to doing." }] }] },
+  ],
+  docs: { "pi.live": { run: { turns: 1 }, generation: { message: { content: [{ type: "text", text: "Also" }] } }, tools: [{ callId: "c2", name: "get_task", status: "running" }] } },
+};
+const drawn = deskLines(view);
+t(
+  "the transcript reads as you, a compact action, and Desk, without the prompt or thinking",
+  drawn.lines.map((l) => l.kind).join(",") === "you,action,desk" && drawn.lines[1].kind === "action" && drawn.lines[1].what === "moved NEW-1 doing",
+);
+t("a run in flight shows as busy, with its stream and running tools", drawn.live.busy && drawn.live.streaming === "Also" && drawn.live.running.join() === "get_task" && drawn.live.failure === null);
+const unanswered = deskLines({ entries: [], docs: { "pi.live": { runFailure: { reason: "turn_limit" } } } });
+t("a run that ended unanswered says why", !unanswered.live.busy && /too many steps/.test(unanswered.live.failure ?? ""));
+t("no view yet is an empty chat", deskLines(null).lines.length === 0);
+
 let failed = 0;
 for (const [name, pass] of cases) {
   if (!pass) failed++;

@@ -12,6 +12,10 @@ export interface Env {
   LIVE: DurableObjectNamespace<import("./live").LiveHub>;
   /** R2: task attachments and board docs. Served back through the Worker, never public. */
   FILES: R2Bucket;
+  /** Desk's chats, one per person (worker/desk.ts, COPL-253). */
+  DESK: DurableObjectNamespace<import("./desk").Desk>;
+  /** Workers AI, for Desk's model. */
+  AI: Ai;
 
   /* --- vars (public identifiers, not secrets) --- */
   /** The OAuth client id from Google Cloud ("….apps.googleusercontent.com"). */

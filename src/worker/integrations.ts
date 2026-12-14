@@ -45,9 +45,10 @@ export function isIntegrationPath(path: string): boolean {
 /**
  * The app's own API, called in-process as this viewer. What the MCP tools
  * use, so every rule the routes enforce holds for them too, and a tool's
- * write reaches people's open tabs like anyone's.
+ * write reaches people's open tabs like anyone's. Desk's tools use it too
+ * (desk.ts), as the person's Desk agent.
  */
-function apiCaller(viewer: Viewer, url: URL, runApi: RunApi): ApiCall {
+export function apiCaller(viewer: Viewer, url: URL, runApi: RunApi): ApiCall {
   return async <T>(method: string, path: string, body?: unknown): Promise<T> => {
     const target = new URL(path, url.origin);
     const request = apiRequest(target, method, body);
