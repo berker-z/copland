@@ -479,7 +479,8 @@ const FILE_MAX: usize = 512;
 /// What a task's worktree has changed (COPL-103), as `PUT /api/tasks/:id/files` takes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Changes {
-    /// The commit the list is against: the merge base with the default branch.
+    /// The commit the list is against: the merge base with the default branch, or in a lane's
+    /// stack the head of the branch below.
     pub base: String,
     /// Repo-relative paths, sorted, deduplicated, at most `FILES_CAP`.
     pub files: Vec<String>,
@@ -490,17 +491,61 @@ pub struct Changes {
 /// The files the task's work has changed: tracked changes against the merge base with the default
 /// branch (committed or not), plus untracked files that aren't ignored. Against the merge base and
 /// not the commit the work started from, so main merged into the branch doesn't count as the
-/// task's. The workspace's base stands in when there is no merge base. Paths the Worker would
-/// refuse (control characters, backslashes, longer than it keeps) are left out, rather than have
-/// them refuse the lot.
+/// task's. The workspace's base stands in when there is no merge base. In a lane (COPL-242) a
+/// task stacked on the one below starts from that task's branch, so its files are measured from
+/// there: otherwise task n would report n-1's too, and overlap would show siblings sharing files
+/// they don't. Paths the Worker would refuse (control characters, backslashes, longer than it
+/// keeps) are left out, rather than have them refuse the lot.
 pub async fn changed_files(ws: &Workspace) -> Result<Changes> {
     let base = match git(&ws.dir, &["merge-base", "HEAD", &ws.target]).await {
         Ok(b) if !b.is_empty() => b,
         _ => ws.base.clone(),
     };
+    let base = match ws.lane {
+        true => stack_below(ws).await.unwrap_or(base),
+        false => base,
+    };
     let tracked = git_raw(&ws.dir, &["diff", "--name-only", "--no-renames", "-z", &base, "--"]).await?;
     let untracked = git_raw(&ws.dir, &["ls-files", "--others", "--exclude-standard", "-z"]).await?;
     Ok(capped(base, tracked.split('\0').chain(untracked.split('\0'))))
+}
+
+/// The head of the branch a lane's current task is stacked on: of the local branches HEAD
+/// contains and the default branch doesn't (the stack below, unmerged), the newest, which has the
+/// others in it. None for the bottom of the stack, or anything that isn't one. A branch already
+/// merged into the default branch is left out, since the merge base with it is newer still.
+async fn stack_below(ws: &Workspace) -> Option<String> {
+    let current = git(&ws.dir, &["symbolic-ref", "--quiet", "--short", "HEAD"]).await.ok();
+    let refs = git(
+        &ws.dir,
+        &[
+            "for-each-ref",
+            "--merged",
+            "HEAD",
+            "--no-merged",
+            &ws.target,
+            "--format=%(refname:short) %(objectname)",
+            "refs/heads",
+        ],
+    )
+    .await
+    .ok()?;
+    let mut newest: Option<String> = None;
+    for (name, sha) in refs.lines().filter_map(|l| l.split_once(' ')) {
+        if Some(name) == current.as_deref() {
+            continue;
+        }
+        newest = match newest {
+            Some(n) if git(&ws.dir, &["merge-base", "--is-ancestor", &n, sha]).await.is_err() => Some(n),
+            _ => Some(sha.to_string()),
+        };
+    }
+    newest
+}
+
+/// The branch checked out in a worktree, if any (a lane's between tasks is detached).
+pub async fn current_branch(dir: &Path) -> Option<String> {
+    git(dir, &["symbolic-ref", "--quiet", "--short", "HEAD"]).await.ok()
 }
 
 /// Sorted, deduplicated and capped the way the Worker keeps a report.
@@ -822,6 +867,50 @@ mod tests {
         let c = capped("b".into(), ["b", "a\\b", "tab\there", long.as_str(), "a"].into_iter());
         assert_eq!(c.files, vec!["a", "b"]);
         assert!(!c.truncated);
+    }
+
+    /// COPL-242: in a lane's stack each task reports its own files, measured from the branch
+    /// below it; the bottom task's from main. A branch below that has landed on main no longer
+    /// counts. The branch checked out is the task the lane is on.
+    #[tokio::test]
+    async fn a_stacked_tasks_files_are_its_own() {
+        let root = scratch("stack");
+        let remote = origin(&root).await;
+        let code = root.join("code");
+        let ws = lane(&code, &remote, "o/r", "COPL-227").await.unwrap();
+        let switch = |name: &'static str, from: &'static str| {
+            let dir = ws.dir.clone();
+            async move { git(&dir, &["switch", "--quiet", "-c", name, from]).await.unwrap() }
+        };
+        assert_eq!(current_branch(&ws.dir).await, None);
+
+        switch("copl-228-bottom", "origin/main").await;
+        commit(&ws.dir, &[("a.txt", "1")], "bottom").await;
+        assert_eq!(changed_files(&ws).await.unwrap().files, vec!["a.txt"]);
+
+        switch("copl-229-middle", "copl-228-bottom").await;
+        commit(&ws.dir, &[("b.txt", "1")], "middle").await;
+        let middle = changed_files(&ws).await.unwrap();
+        assert_eq!(middle.files, vec!["b.txt"]);
+        assert_eq!(middle.base, git(&ws.dir, &["rev-parse", "copl-228-bottom"]).await.unwrap());
+
+        switch("copl-230-top", "copl-229-middle").await;
+        commit(&ws.dir, &[("c.txt", "1")], "top").await;
+        std::fs::write(ws.dir.join("d.txt"), "1").unwrap();
+        assert_eq!(changed_files(&ws).await.unwrap().files, vec!["c.txt", "d.txt"]);
+        assert_eq!(current_branch(&ws.dir).await.as_deref(), Some("copl-230-top"));
+
+        /* The bottom lands on main: the middle is the only branch below the top now. */
+        git(&ws.dir, &["push", "--quiet", "origin", "copl-228-bottom:main"]).await.unwrap();
+        git(&ws.dir, &["fetch", "--quiet", "origin"]).await.unwrap();
+        let top = changed_files(&ws).await.unwrap();
+        assert_eq!(top.files, vec!["c.txt", "d.txt"]);
+        assert_eq!(top.base, git(&ws.dir, &["rev-parse", "copl-229-middle"]).await.unwrap());
+
+        /* A worker's worktree is never measured as a stack. */
+        let worker = Workspace { lane: false, ..ws.clone() };
+        assert_eq!(changed_files(&worker).await.unwrap().files, vec!["b.txt", "c.txt", "d.txt"]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// COPL-236: a story's lane gets one worktree under the story's key, on no branch of its own;

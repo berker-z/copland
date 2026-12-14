@@ -74,6 +74,15 @@ pub struct ReviewWait {
 }
 
 impl ReviewWait {
+    /// For a lane's task it has just moved on to (COPL-242): the run is starting that task, so a
+    /// review_first PR on it, even at the first look, is one this run opened.
+    pub fn starting() -> Self {
+        ReviewWait {
+            seen: Some(false),
+            since: None,
+        }
+    }
+
     /// One look at the task, `waiting` by `waits_for_review`: whether it has now waited `grace`.
     pub fn look(&mut self, waiting: bool, now: Instant, grace: Duration) -> bool {
         let was = self.seen.replace(waiting);
@@ -174,15 +183,24 @@ pub fn prompt(
             /* A lead (COPL-87): an epic or story, or a task with children, is planned, not coded. */
             /* A lane (COPL-236): a story's tasks, one at a time, in one worktree, one PR each. */
             Some(ws) if ws.lane => format!(
-                "You are @{handle} running {task_key} as a lane: a story whose tasks you do yourself, one after another, in this one git worktree of {repo} (now on {branch}, {target} at {base}). Read {task_key} with get_task, and list its open tasks with list_tasks {{ parent: {task_key} }}, taking them in order: after the tasks each depends on (depends_on), then as they stand on the board. If it has none, plan them first as the copland guide's Leading section says, assigned to yourself, and then do them in this run. For each task in turn: claim_task it; `git fetch` and make its branch from {target} as it is now (`git switch -c <key>-<short-title> {target}`, the key lowercased, as copl-12-short-title); do it as the guide's Code section says, one PR with `Fixes <its key>` in its body, merged once CI is green;{integrate} wait for it to land (it moves to done), and only then start the next. Leave {task_key} open: it closes when its tasks are done. {TURN} {only}",
+                "You are @{handle} running {task_key} as a lane: a story whose tasks you do yourself, one after another, in this one git worktree of {repo} (now on {branch}, {target} at {base}). Read {task_key} with get_task, and list its open tasks with list_tasks {{ parent: {task_key} }}, taking them in order: after the tasks each depends on (depends_on), then as they stand on the board. If it has none, plan them first as the copland guide's Leading section says, assigned to yourself, and then do them in this run. For each task in turn: claim_task it, then {each} Leave {task_key} open: it closes when its tasks are done. {TURN} {only}",
                 repo = ws.repo,
                 branch = ws.branch,
                 target = ws.target,
                 base = &ws.base[..ws.base.len().min(8)],
-                integrate = if ws.pull_requests {
-                    ""
+                /* COPL-242: with PRs the tasks stack, each on the branch below (the guide's Stacks section). */
+                each = if ws.pull_requests {
+                    format!(
+                        "make its branch, the key lowercased (copl-12-short-title): the first task's from {target} as it is now (`git fetch`, `git switch -c <key>-<short-title> {target}`), each later one's from the branch of the task before it, and push it before you claim the next. One PR each, with `Fixes <its key>` in its body, its base the branch below (`gh pr create --base <branch below>`, {main} for the first); merge them bottom-up with merge commits as CI goes green, as the copland guide's Stacks section says. If a person set review_first on one, merge what is below it, open its PR, comment, and end your run there: the tasks above it wait for a later run of the story.",
+                        target = ws.target,
+                        main = ws.target.strip_prefix("origin/").unwrap_or(&ws.target),
+                    )
                 } else {
-                    " this repo has no pull requests, so integrate by fast-forwarding main and move the task to done yourself;"
+                    format!(
+                        "`git fetch` and make its branch from {target} as it is now (`git switch -c <key>-<short-title> {target}`, the key lowercased, as copl-12-short-title); do it as the guide's Code section says; this repo has no pull requests, so integrate by fast-forwarding {main} and move the task to done yourself, and only then start the next.",
+                        target = ws.target,
+                        main = ws.target.strip_prefix("origin/").unwrap_or(&ws.target),
+                    )
                 },
                 only = only_lane(task_key),
             ),
@@ -705,10 +723,12 @@ async fn supervise(
     /* A lane's are reported against the task its run holds now (COPL-236), each with a reporter of its own. */
     let mut on: Option<String> = None;
     let mut report = interval_at(Instant::now() + REPORT_EVERY, REPORT_EVERY);
-    /* A worker on a repo with PRs: its task is watched for a review_first PR it opened (COPL-193). */
-    let watched = reported.is_some_and(|ws| ws.pull_requests && !ws.lane);
+    /* A worker or lane on a repo with PRs: its task is watched for a review_first PR it opened
+    (COPL-193); a lane's, the task it is on now (COPL-242), which ends the lane there. */
+    let watched = reported.is_some_and(|ws| ws.pull_requests);
     let mut review = interval_at(Instant::now(), limits.review_every);
     let mut wait = ReviewWait::default();
+    let mut watching: Option<String> = None;
     let exit = loop {
         tokio::select! {
             status = child.wait() => {
@@ -744,10 +764,24 @@ async fn supervise(
                 }
             }
             _ = review.tick(), if watched => {
-                match api.task(&agent.token, task_id).await {
+                let looked = match reported {
+                    Some(ws) if ws.lane => match reporting_on(api, agent, secret, run_id, task_id, ws).await {
+                        Some((id, _)) => {
+                            if watching.as_deref() != Some(id.as_str()) {
+                                wait = ReviewWait::starting();
+                                watching = Some(id.clone());
+                            }
+                            Some(id)
+                        }
+                        None => None,
+                    },
+                    _ => Some(task_id.to_string()),
+                };
+                let Some(looked) = looked else { continue };
+                match api.task(&agent.token, &looked).await {
                     Ok(t) => {
                         if wait.look(waits_for_review(&t), Instant::now(), limits.review_grace) {
-                            tracing::info!(run = %short(run_id), task = task_key, "its review_first PR has been open {}; stopping it, the merge is a person's", span(limits.review_grace));
+                            tracing::info!(run = %short(run_id), task = %t.key, "its review_first PR has been open {}; stopping it, the merge is a person's", span(limits.review_grace));
                             stop(&mut child, pid).await;
                             break Exit::ForReview;
                         }
@@ -834,7 +868,8 @@ async fn reporting_on(
             return None;
         }
     };
-    let key = lane_task(&run, &ws.key)?;
+    let branch = workspace::current_branch(&ws.dir).await;
+    let key = lane_task(&run, &ws.key, branch.as_deref())?;
     match api.task(&agent.token, key).await {
         Ok(t) => Some((
             t.id,
@@ -850,12 +885,19 @@ async fn reporting_on(
     }
 }
 
-/// The task a lane run is on (COPL-236): the claim it holds other than its story's.
-fn lane_task<'a>(run: &'a Run, story: &str) -> Option<&'a str> {
-    run.claims
-        .iter()
-        .map(String::as_str)
-        .find(|k| !k.eq_ignore_ascii_case(story))
+/// The task a lane run is on (COPL-236): the claim it holds other than its story's. In a stack
+/// (COPL-242) it holds several, the tasks below keeping theirs until their PRs land, and the one
+/// it is on is the one whose branch (`copl-12-short-title`) is checked out; any other claim when
+/// none is.
+fn lane_task<'a>(run: &'a Run, story: &str, branch: Option<&str>) -> Option<&'a str> {
+    let mut tasks = run.claims.iter().map(String::as_str).filter(|k| !k.eq_ignore_ascii_case(story));
+    let on = |k: &str| {
+        branch.is_some_and(|b| {
+            let (b, k) = (b.to_lowercase(), k.to_lowercase());
+            b == k || b.starts_with(&format!("{k}-"))
+        })
+    };
+    tasks.clone().find(|k| on(k)).or_else(|| tasks.next())
 }
 
 /// The runtime's stdout into the run log as it comes, a line at a time: its result line
@@ -1564,6 +1606,77 @@ mod tests {
         }
     }
 
+    /// A lane's task it is on (by its claims and checked-out branch) is watched the same way
+    /// (COPL-242): a review_first PR on it ends the lane after the grace, even when it is open at
+    /// the first look, since the lane started that task. Without review_first it goes on.
+    #[tokio::test]
+    async fn a_lane_ends_at_its_review_first_pr() {
+        for (i, (review_first, want)) in [(true, Exit::ForReview), (false, Exit::TimedOut)].into_iter().enumerate() {
+            let task = format!(
+                r#"{{"id":"t-2","key":"T-2","boardId":"b-1","title":"t","updatedAt":"x","completedAt":null,"reviewFirst":{review_first},"code":[{{"kind":"pull","state":"open"}}]}}"#
+            );
+            let (url, _) = fake_copland_by(move |call, _| match call {
+                c if c.starts_with("GET /api/runs/") => (
+                    200,
+                    r#"{"id":"r","short":"0003","status":"running","claims":["S-1","T-2"]}"#.to_string(),
+                ),
+                "GET /api/tasks/T-2" | "GET /api/tasks/t-2" => (200, task.clone()),
+                _ => (200, r#"{"count":1,"truncated":false}"#.to_string()),
+            });
+            let scratch = std::env::temp_dir().join(format!("copland-lane-review-{}-{i}", std::process::id()));
+            let ws = Workspace {
+                key: "S-1".into(),
+                lane: true,
+                ..worktree(&scratch.join("wt"))
+            };
+            let agent = AgentConfig {
+                url: url.clone(),
+                handle: "me/dev".into(),
+                token: Secret::new("cpl_x"),
+                command: vec!["sleep".into(), "30".into()],
+                workdir: std::env::temp_dir(),
+                client: "test".into(),
+                code_command: None,
+                writable: Vec::new(),
+                runtime: crate::config::Runtime::ClaudeCode,
+                code_dir: "/tmp/copland-code".into(),
+                max_runs: 10,
+                account: None,
+                resume_chains: false,
+            };
+            let api = Api::new(&url).unwrap();
+            let (_tx, shutdown) = watch::channel(false);
+            let ended = run_until(
+                Launch {
+                    api: &api,
+                    agent: &agent,
+                    handle: "me/dev",
+                    run_id: "00000000-0000-0000-0000-000000000003",
+                    secret: &Secret::new("cplr_x"),
+                    task_id: "s-1",
+                    task_key: "S-1",
+                    brief: Brief::Work,
+                    messages: &[],
+                    state_dir: &scratch,
+                    runtime_dir: &scratch,
+                    workspace: Some(&ws),
+                    resume: None,
+                    last_word: Backoff::LAST_WORD,
+                },
+                shutdown,
+                std::future::pending(),
+                Limits {
+                    ceiling: Duration::from_millis(1500),
+                    review_every: Duration::from_millis(50),
+                    review_grace: Duration::from_millis(300),
+                },
+            )
+            .await;
+            let _ = fs::remove_dir_all(&scratch);
+            assert_eq!(ended.exit, want, "case {i}");
+        }
+    }
+
     /// A run stopped by hand: its process group gets SIGTERM and it ends as cancelled.
     #[tokio::test]
     async fn a_run_can_be_stopped_by_hand() {
@@ -1835,9 +1948,10 @@ mod tests {
         assert_eq!(built.unwrap(), "built\n");
     }
 
-    /// COPL-236: a lane is told to do its story's tasks in order, each on a branch of its own from
-    /// main as it is then, one PR each, waiting for each to land; that its turn is its run; and that
-    /// it handles its story's tasks' comments too. Its runtime is told it is a lane.
+    /// COPL-236, COPL-242: a lane is told to do its story's tasks in order, one PR each, stacked:
+    /// the first from main, each later one on the branch below, merged bottom-up; without PRs, each
+    /// from main and fast-forwarded before the next. That its turn is its run, and that it handles
+    /// its story's tasks' comments too. Its runtime is told it is a lane.
     #[test]
     fn a_lane_does_its_storys_tasks_one_at_a_time() {
         let ws = Workspace {
@@ -1862,8 +1976,12 @@ mod tests {
             "plan them first as the copland guide's Leading section says, assigned to yourself",
             "claim_task it",
             "git switch -c <key>-<short-title> origin/main",
+            "each later one's from the branch of the task before it, and push it before you claim the next",
             "`Fixes <its key>`",
-            "wait for it to land (it moves to done), and only then start the next",
+            "`gh pr create --base <branch below>`, main for the first",
+            "merge them bottom-up with merge commits",
+            "Stacks section",
+            "If a person set review_first on one",
             "Leave COPL-227 open",
             TURN,
             "This run handles only COPL-227 and its tasks: their comments and mentions",
@@ -1883,6 +2001,7 @@ mod tests {
             &[],
         );
         assert!(plain.contains("integrate by fast-forwarding main"), "{plain}");
+        assert!(plain.contains("and only then start the next") && !plain.contains("gh pr create"), "{plain}");
         assert_eq!(role(&ws), "lane");
         assert_eq!(
             role(&Workspace {
@@ -1912,10 +2031,16 @@ mod tests {
             claims: claims.iter().map(|c| c.to_string()).collect(),
             host: None,
         };
-        assert_eq!(lane_task(&run(&["COPL-227"]), "COPL-227"), None);
-        assert_eq!(lane_task(&run(&["copl-227", "COPL-240"]), "COPL-227"), Some("COPL-240"));
-        assert_eq!(lane_task(&run(&["COPL-240", "COPL-227"]), "COPL-227"), Some("COPL-240"));
-        assert_eq!(lane_task(&run(&[]), "COPL-227"), None);
+        assert_eq!(lane_task(&run(&["COPL-227"]), "COPL-227", None), None);
+        assert_eq!(lane_task(&run(&["copl-227", "COPL-240"]), "COPL-227", None), Some("COPL-240"));
+        assert_eq!(lane_task(&run(&["COPL-240", "COPL-227"]), "COPL-227", None), Some("COPL-240"));
+        assert_eq!(lane_task(&run(&[]), "COPL-227", None), None);
+        /* COPL-242: a stack holds the tasks below too; the checked-out branch says which it is on. */
+        let stack = run(&["COPL-227", "COPL-240", "COPL-241"]);
+        assert_eq!(lane_task(&stack, "COPL-227", Some("copl-241-the-top")), Some("COPL-241"));
+        assert_eq!(lane_task(&stack, "COPL-227", Some("copl-240-below")), Some("COPL-240"));
+        assert_eq!(lane_task(&stack, "COPL-227", Some("copl-24-not-a-prefix")), Some("COPL-240"));
+        assert_eq!(lane_task(&run(&["COPL-24", "COPL-240"]), "COPL-227", Some("copl-240-x")), Some("COPL-240"));
     }
 
     /// COPL-236: a lane is held to the ceiling like any run, and stopped there the same way, which

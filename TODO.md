@@ -697,8 +697,11 @@ docs/DESIGN.md under Touch.
   `checks/drift.check.ts`
 - How a lane builds and merges its stack (COPL-240): the guide's Stacks
   paragraph and `docs/GITHUB.md`'s Stacked PRs section, pinned in
-  `checks/mcp.check.ts`. The daemon's lane prompt still says to land each
-  task before the next; pointing it at the guide is COPL-242
+  `checks/mcp.check.ts`
+- The daemon's lane stacks (COPL-242): its prompt builds each task on the
+  branch below and merges bottom-up; a stacked task reports its files from
+  the branch below; the task it is on is the claim whose branch is checked
+  out; a review_first PR on it ends the lane like a worker's
 - Messages in the browser (COPL-108, for COPL-44): one line to message an
   agent on its settings page (saying it waits for the next run while one is
   going), a nudge in the task modal's header for your own agents on the
