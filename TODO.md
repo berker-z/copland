@@ -732,13 +732,12 @@ docs/DESIGN.md under Touch.
   branch; stacked PRs (COPL-238, 239, 240) are gone from the Worker and
   the guide (its Stories paragraph). Pinned in `checks/lanes.check.ts`,
   `checks/storyPr.check.ts`, `checks/drift.check.ts`, `checks/mcp.check.ts`
-- The daemon's lane prompt builds the story on one branch (COPL-271). Its
-  file reports still come per task, measured against the merge base with
-  main (the stack measurement of COPL-242 finds no branch below now), so a
-  story's tasks report cumulative files and may show overlap with each
-  other; the task it is on is any claim but the story's when the branch
-  names the story; and its review_first watch looks at that task, not the
-  story
+- The daemon's lane builds the story on one branch (COPL-271, 272): its
+  prompt commits each task on the story's branch and opens one PR at the
+  end. The task it is on is the first claim no commit names yet, else the
+  newest commit's; each task's files are those of the commits naming it
+  plus what is uncommitted; its review watch covers every claim and the
+  story. The stack measurement (`stack_below`) is gone
 - Handoffs recorded (COPL-241, migration 0044): `finish { handoff: true }`
   (completed only) is kept as `Run.handedOff`, and `usage.fromHandoff` is
   summed into spent beside `resumed`. The daemon's structs carry both;
