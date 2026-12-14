@@ -23,6 +23,12 @@ board doc "orchestration hardening, later".
 - [x] A run's secret lets go only of its own run's things (COPL-290): its
       task and message claims, its merge-lock place, and its run (read,
       steps, finish). The principal's token and the app still step in.
+- [x] Why an open task waits, decided once (COPL-291): a disposition
+      (`src/domain/eligibility.ts`, in SQL in `src/worker/repo/eligibility.ts`)
+      tells ready work from running, lane, rollup, review, merge and
+      abandoned work. `GET /api/tasks/ready` reads it; claim admission keeps
+      its own checks. `checks/eligibility.check.ts` holds SQL and rule to
+      each other over every combination.
 
 ### Which box runs each agent (COPL-262)
 
