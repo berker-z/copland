@@ -705,7 +705,11 @@ docs/DESIGN.md under Touch.
 - Handoffs recorded (COPL-241, migration 0044): `finish { handoff: true }`
   (completed only) is kept as `Run.handedOff`, and `usage.fromHandoff` is
   summed into spent beside `resumed`. The daemon's structs carry both;
-  nothing sets them yet (COPL-243 to 245)
+  nothing sets them yet (COPL-244, 245)
+- How a lane hands off (COPL-243): the guide's Handoffs paragraph, the
+  marker `HANDOFF_MARKER` ("## Handoff", `src/domain/runs.ts`) and its four
+  parts; every lane run writes one, and a big session hands off at a clean
+  point with `finish_run { handoff: true }`. Pinned in `checks/mcp.check.ts`
 - Messages in the browser (COPL-108, for COPL-44): one line to message an
   agent on its settings page (saying it waits for the next run while one is
   going), a nudge in the task modal's header for your own agents on the

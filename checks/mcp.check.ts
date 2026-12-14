@@ -187,6 +187,22 @@ t(
   "the guide's Code section says a lane makes each task's branch, stacked with GitHub and from main without",
   /A story's run \(a lane, see Leading\) starts detached at main instead and makes each task's branch itself[^.]*with GitHub as a stack[^.]*plain git remote from main/.test(code),
 );
+/* Handoffs (COPL-243): the marker, the four parts, when a lane hands off, and that it is no failure. */
+const handoffs = para("Handoffs");
+t(
+  "the guide's Handoffs section says how a lane writes a handoff and when it hands off",
+  handoffs.includes("whose first line is exactly \\`${HANDOFF_MARKER}\\`") &&
+    ["**What changed:**", "**Where things are:**", "**Decisions made:**", "**What's left:**"].every(
+      (part, i, all) => handoffs.includes(part) && (i === 0 || handoffs.indexOf(all[i - 1]) < handoffs.indexOf(part)),
+    ) &&
+    handoffs.includes("Every lane run writes one before it ends, finished or not") &&
+    handoffs.includes("half its context or 90 minutes") &&
+    handoffs.includes("finish_run { status: completed, handoff: true }") &&
+    handoffs.includes("no failure and costs no strike") &&
+    /never by guesses/.test(handoffs) &&
+    /two exceptions: review_first work[^.]*and a lane that hands off \(see Handoffs\)/.test(para("Runs and claims")),
+);
+
 /* A lane's stack (COPL-240): bases, Fixes per PR, bottom-up merge commits, retargeting, review_first holding it. */
 const stacks = para("Stacks");
 t(

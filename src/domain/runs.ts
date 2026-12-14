@@ -142,6 +142,14 @@ export function spentLine(s: Spent): string {
   return [dollars(s.costUsd), `${tokenCount(tokensOf(s))} tokens`, runs].join(" · ");
 }
 
+/**
+ * The first line of a handoff (COPL-243, board doc orchestration section
+ * 3): a comment on a story that a lane run writes before it ends, which the
+ * next session of that story, or of a story that depends on it, starts
+ * from. The daemon finds it by this line, and its tests read it from here.
+ */
+export const HANDOFF_MARKER = "## Handoff";
+
 /** "stale" is never stored: it is a running run past its lease. */
 export type RunStatus = "running" | "stale" | RunEnding;
 
