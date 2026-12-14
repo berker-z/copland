@@ -11,7 +11,7 @@
    to right, one after the other.
    ========================================================================== */
 
-export const PANE_IDS = ["calendar", "agenda", "notepad", "tasks", "boards", "inbox", "markets", "wired", "nudge"] as const;
+export const PANE_IDS = ["calendar", "agenda", "notepad", "tasks", "boards", "inbox", "markets", "wired", "nudge", "desk"] as const;
 export const TOPBAR_IDS = ["weather", "moon", "clock", "inbox-badge"] as const;
 
 export type PaneId = (typeof PANE_IDS)[number];
@@ -76,6 +76,13 @@ export const PANES: PaneSpec[] = [
     name: "nudge",
     description: "The agents you may message: pick one and send it a line.",
     defaultOn: true,
+  },
+  {
+    id: "desk",
+    name: "desk",
+    /* A proof of concept (COPL-246): off until you turn it on, since each message spends Workers AI quota. */
+    description: "A chat with Desk, a small model that reads your boards, moves and comments, and messages your agents.",
+    defaultOn: false,
   },
 ];
 

@@ -19,6 +19,9 @@ removable: its agent and its tables come out with one migration, and the
 - [x] A Desk Durable Object per person on Pi Durable, with the MCP's tools
       (COPL-253, `src/worker/desk.ts`). Tried against `vite` dev with the
       real model: a question, one `list_boards`, an answer.
+- [x] The /desk pane (COPL-254, `src/features/desk/`), off by default.
+      Seen at 1600px and 390px in headless Chrome against `vite` dev; not
+      on a real phone yet, and the on-screen keyboard is untried.
 - [ ] Not tried deployed: the Worker bundle grows to about 850 KB gzipped
       with the Pi packages, under the Free plan's 3 MB, and the `AI`
       binding and the new `v2` Durable Object migration need a deploy.

@@ -415,6 +415,15 @@ function Sketch({ id }: { id: PaneId }) {
           <span className="block h-[7px] w-[85%] border border-faint/70" />
         </div>
       );
+    case "desk":
+      return (
+        <div className="space-y-[5px]" aria-hidden>
+          <span className="block h-[5px] w-[55%] ml-auto bg-raised" />
+          <span className={`block ${line}`} style={{ width: "80%" }} />
+          <span className="block h-[2px] w-[45%] bg-faint/50" />
+          <span className="block h-[7px] w-full border border-faint/70" />
+        </div>
+      );
     case "markets":
       return (
         <div className="space-y-[5px]" aria-hidden>

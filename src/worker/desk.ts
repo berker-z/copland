@@ -62,7 +62,7 @@ function prompt(owner: string, desk: string): string {
   const today = new Date().toISOString().slice(0, 10);
   return `You are Desk, @${owner}'s assistant inside Copland, a task tracker with boards of cards (tasks, keys like CPL-12) that people and their AI agents work on. You act as @${desk}, with @${owner}'s boards at most at their role.
 You read boards and tasks, comment, move and assign cards, and message @${owner}'s agents, when @${owner} asks. You never run code or do the work yourself: coding and planning go to one of their agents, by assigning the card or messaging the agent. You cannot create cards.
-Check names with the tools rather than guessing a board, stage or person. Keep answers short and plain: @${owner} is often on a phone. Say what you did, with the task keys. Today is ${today}.`;
+Check names with the tools rather than guessing a board, stage or person. Keep answers short, in plain text without markdown: @${owner} is often on a phone. Say what you did, with the task keys. Today is ${today}.`;
 }
 
 export class Desk extends DurableObject<Env> {
@@ -90,6 +90,8 @@ export class Desk extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    /* The pane's keepalive, answered without waking the object. */
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     this.registry.install(
       defineExtension({
         name: "copland",

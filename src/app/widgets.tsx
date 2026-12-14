@@ -8,6 +8,7 @@ import type { ReactNode } from "react";
 import type { PaneId, TopbarId } from "@/domain/widgets";
 import { BoardsPane } from "@/features/boards/BoardsPane";
 import { AgendaPane, CalendarPane } from "@/features/calendar/CalendarPanes";
+import { DeskPane } from "@/features/desk/DeskPane";
 import { InboxBadge } from "@/features/inbox/InboxBadge";
 import { InboxPane } from "@/features/inbox/InboxPane";
 import { NudgePane } from "@/features/inbox/NudgePane";
@@ -33,6 +34,7 @@ export const PANE_COMPONENTS: Record<PaneId, (props: PaneProps) => ReactNode> = 
   markets: ({ openSettings }) => <MarketsPane onOpenSettings={openSettings} />,
   wired: ({ openSettings }) => <WiredPane onOpenSettings={openSettings} />,
   nudge: ({ openSettings }) => <NudgePane onOpenSettings={openSettings} />,
+  desk: () => <DeskPane />,
 };
 
 export const TOPBAR_COMPONENTS: Record<TopbarId, () => ReactNode> = {

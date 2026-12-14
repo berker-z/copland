@@ -189,6 +189,11 @@ t("a run in flight shows as busy, with its stream and running tools", drawn.live
 const unanswered = deskLines({ entries: [], docs: { "pi.live": { runFailure: { reason: "turn_limit" } } } });
 t("a run that ended unanswered says why", !unanswered.live.busy && /too many steps/.test(unanswered.live.failure ?? ""));
 t("no view yet is an empty chat", deskLines(null).lines.length === 0);
+const { plainText } = await import("../src/domain/desk.ts");
+t(
+  "the model's markdown and its odd hyphen come out plain, so keys stay keys",
+  plainText("Moved **LNCH‑2** to *doing*, see a*b*c") === "Moved LNCH-2 to doing, see a*b*c",
+);
 
 let failed = 0;
 for (const [name, pass] of cases) {

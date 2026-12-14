@@ -94,6 +94,17 @@ export interface DeskLive {
 const textOf = (content: string | Part[]): string =>
   typeof content === "string" ? content : content.filter((p) => p.type === "text").map((p) => p.text ?? "").join("");
 
+/**
+ * The model's text as the pane shows it: plain text, though the model
+ * writes markdown bold and italics whatever it is told, and task keys with
+ * the hyphen it likes (U+2011), which would stop them being keys.
+ */
+export const plainText = (text: string): string =>
+  text
+    .replace(/[‐‑]/g, "-")
+    .replace(/\*\*(.+?)\*\*/g, "$1")
+    .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,;:!?]|$)/g, "$1$2");
+
 /** A tool call, compactly: what it was about, from the arguments people recognise. */
 export function actionWhat(tool: string, args: Record<string, unknown> = {}): string {
   const bits = ["task", "board", "to", "stage", "query"].map((k) => args[k]).filter((v) => typeof v === "string" || typeof v === "number");
@@ -137,7 +148,7 @@ export function deskLines(view: PiView | null): { lines: DeskLine[]; live: DeskL
         for (const part of message.content) {
           if (part.type === "toolCall" && part.id) calls.set(part.id, { tool: part.name ?? "?", args: part.arguments ?? {} });
         }
-        const text = textOf(message.content).trim();
+        const text = plainText(textOf(message.content).trim());
         if (text) lines.push({ kind: "desk", id, text });
       } else if (message.role === "toolResult") {
         const call = message.toolCallId ? calls.get(message.toolCallId) : undefined;
@@ -160,7 +171,7 @@ export function deskLines(view: PiView | null): { lines: DeskLine[]; live: DeskL
     lines,
     live: {
       busy: live.run !== undefined,
-      streaming: live.generation?.message?.content ? textOf(live.generation.message.content) : "",
+      streaming: live.generation?.message?.content ? plainText(textOf(live.generation.message.content)) : "",
       running: (live.tools ?? []).filter((t) => t.status !== "done").map((t) => t.name),
       failure: live.run === undefined ? failure : null,
     },

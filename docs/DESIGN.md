@@ -144,6 +144,22 @@ The daemon's window keeps a copy of the table in `daemon/box/src/theme.rs`; add 
   message until its box is connected when it is off. Picking it again
   closes it. With nobody to message it says so, `text-muted`, with an
   accent link to settings › agents, as /wired does.
+- The /desk pane (`src/features/desk/DeskPane.tsx`, a proof of concept,
+  COPL-254) is a chat, sized for a phone first: it holds its own height,
+  `min(36rem, 70svh)`, so the box stays in reach, and keeps to the bottom
+  as lines arrive unless you scrolled up. What you said is a block in
+  `bg-raised text-bright` with a `text-muted` `›`; Desk's answer is plain
+  `text-ink`; each tool call it made is one `text-xs text-muted` line,
+  `↳ moved LNCH-2 doing`, `text-red` with the refusal when one was
+  refused. Task keys anywhere in them are accent links to the task. While
+  it works the answer streams in with a `bg-muted` block cursor, running
+  tools pulse, and the header's meta says "working…"; a run that ended
+  without an answer leaves one `text-xs text-yellow` line saying why. A
+  "New chat" (a Pi reset, the pen icon among the header's controls) shows
+  as a `text-faint` rule with the words in it. The box is a textarea that
+  grows to four lines, enter sends and shift+enter breaks the line; while
+  Desk is busy and the box is empty its button is "stop", red on hover.
+  Off by default in the widget registry: each message spends model quota.
 - `src/features/shell/StatusLine.tsx` — statusline and phone menu; its
   readouts are in `topbar.tsx`, the inbox bell in
   `src/features/inbox/InboxBadge.tsx` (the same `InboxItems` list as the
