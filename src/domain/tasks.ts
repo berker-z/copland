@@ -177,7 +177,8 @@ export interface Followed {
  * - Otherwise, when nothing under the parent is ready (no child in todo) and
  *   at least one child is parked in backlog, the rest closed: nothing is being
  *   worked on or waiting to be, so an open parent goes to the first backlog
- *   stage, from active and blocked too.
+ *   stage from active. A blocked parent stays: blocked says it waits on a
+ *   person, which its children can't tell, and parking it would hide that.
  * - Otherwise, a closed parent with a child ready in todo has work left again
  *   (a child added under it, or reopened): it goes back to the board's
  *   default stage (defaultStage), as a reopened task would. So does a parked
@@ -213,7 +214,7 @@ export function followChildren<S extends { id: string; category: StageCategory }
     return isClosing(parent) ? undefined : target("done");
   }
   if (!isClosing(parent) && counted.includes("backlog") && counted.every((c) => c === "backlog" || isClosing(c))) {
-    return parent === "backlog" ? undefined : target("backlog");
+    return parent === "backlog" || parent === "blocked" ? undefined : target("backlog");
   }
   const readied = triggerStageId !== undefined && category(triggerStageId) === "todo";
   if ((isClosing(parent) || (parent === "backlog" && readied)) && counted.includes("todo")) {

@@ -8,7 +8,8 @@
    on them, the way a client calls them. Parking the last open child moves
    its story and epic to backlog in the same write, reported as also_moved
    and logged on the parent as following the child; picking the child up
-   again brings them back. A read-only token moves nothing.
+   again brings them back. A parent in blocked waits on a person and stays
+   there. A read-only token moves nothing.
    ========================================================================== */
 
 import { d1, sqlite } from "./worker.ts";
@@ -39,9 +40,12 @@ db.exec(`
     ('blocked', 'b1', 'blocked', 3, 'blocked'), ('done', 'b1', 'done', 4, 'done');
   INSERT INTO tasks (id, board_id, number, title, stage_id, parent_id, level, completed_at, created_by) VALUES
     ('E', 'b1', 1, 'epic', 'doing', NULL, 'epic', NULL, 'sam'),
-    ('S', 'b1', 2, 'story', 'blocked', 'E', 'story', NULL, 'sam'),
+    ('S', 'b1', 2, 'story', 'doing', 'E', 'story', NULL, 'sam'),
     ('a', 'b1', 3, 'linux', 'done', 'S', 'task', '2026-10-01T00:00:00.000Z', 'sam'),
-    ('b', 'b1', 4, 'macos', 'doing', 'S', 'task', NULL, 'sam');
+    ('b', 'b1', 4, 'macos', 'doing', 'S', 'task', NULL, 'sam'),
+    ('Q', 'b1', 5, 'waits on sam', 'blocked', NULL, 'story', NULL, 'sam'),
+    ('c', 'b1', 6, 'answered part', 'done', 'Q', 'task', '2026-10-01T00:00:00.000Z', 'sam'),
+    ('d', 'b1', 7, 'the question', 'blocked', 'Q', 'task', NULL, 'sam');
 `);
 const env = { DB: d1(db) } as unknown as Parameters<typeof patchTask>[1];
 const person = (id: string) => ({ id, kind: "person" as const, email: `${id}@x.test`, handle: id, avatar: null, isAdmin: false, ownerId: null });
@@ -86,7 +90,7 @@ const move = async (viewer: Viewer, task: string, stage: string) => {
 const stage = (id: string) => (db.prepare(`SELECT stage_id FROM tasks WHERE id = ?`).get(id) as { stage_id: string }).stage_id;
 
 const parked = await move(dev, "BB-4", "backlog");
-t("parking the last open child parks the blocked story and the active epic", !parked.error && parked.also === "BB-2:backlog BB-1:backlog");
+t("parking the last open child parks the story and the epic",!parked.error && parked.also === "BB-2:backlog BB-1:backlog");
 t("and the rows say so", stage("S") === "backlog" && stage("E") === "backlog");
 const logged = db
   .prepare(`SELECT after FROM events WHERE task_id = 'S' AND kind = 'task.updated' ORDER BY rowid DESC LIMIT 1`)
@@ -97,6 +101,11 @@ const back = await move(dev, "BB-4", "todo");
 t("picking the child up again (todo) brings story and epic back to todo", !back.error && back.also === "BB-2:todo BB-1:todo");
 const going = await move(dev, "BB-4", "doing");
 t("and starting it takes them to active", !going.error && going.also === "BB-2:doing BB-1:doing");
+
+/* COPL-140: parking the last open child under a story blocked on a person
+   must not park the story, or its question drops out of sight. */
+const waiting = await move(dev, "BB-7", "backlog");
+t("parking the last open child leaves a blocked story blocked", !waiting.error && waiting.also === "" && stage("Q") === "blocked");
 
 const refused = await move(readOnly, "BB-4", "backlog");
 t("a read-only token's move_task is refused and moves nothing", refused.error && stage("b") === "doing" && stage("S") === "doing");

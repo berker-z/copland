@@ -48,7 +48,8 @@ t("one child still ready holds the parent open", run(chain("active", "active", "
 t("a parked child holds the parent open", run(chain("active", "active", "done", "backlog"), "a").split(" ").every((m) => !m.endsWith(":done")));
 t("the rest done and one parked: story and epic park", run(chain("active", "active", "done", "backlog"), "a") === "S:backlog E:backlog");
 t("adding a parked child does not close the parent, it parks it", run(chain("todo", "todo", "done", "backlog"), "b") === "S:backlog E:backlog");
-t("a blocked parent parks too", run(chain("blocked", "blocked", "backlog", "done"), "a") === "S:backlog E:backlog");
+t("a blocked parent does not park: it waits on a person", run(chain("blocked", "blocked", "backlog", "done"), "a") === "");
+t("an active epic over a blocked story stays too", run(chain("active", "blocked", "backlog", "done"), "a") === "");
 t("parked plus cancelled parks", run(chain("active", "active", "backlog", "cancelled"), "a") === "S:backlog E:backlog");
 t("a child in todo keeps the parent out of backlog", run(chain("active", "active", "backlog", "todo"), "a") === "");
 t("a child under way keeps the parent active", run(chain("active", "active", "backlog", "active"), "a") === "");
