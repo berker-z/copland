@@ -78,15 +78,6 @@ pub struct ReviewWait {
 }
 
 impl ReviewWait {
-    /// For a lane's task it has just moved on to (COPL-242): the run is starting that task, so a
-    /// review_first PR on it, even at the first look, is one this run opened.
-    pub fn starting() -> Self {
-        ReviewWait {
-            seen: Some(false),
-            since: None,
-        }
-    }
-
     /// One look at the task, `waiting` by `waits_for_review`: whether it has now waited `grace`.
     pub fn look(&mut self, waiting: bool, now: Instant, grace: Duration) -> bool {
         let was = self.seen.replace(waiting);
@@ -781,11 +772,10 @@ async fn supervise(
     let mut on: Option<String> = None;
     let mut report = interval_at(Instant::now() + REPORT_EVERY, REPORT_EVERY);
     /* A worker or lane on a repo with PRs: its task is watched for a review_first PR it opened
-    (COPL-193); a lane's, the task it is on now (COPL-242), which ends the lane there. */
+    (COPL-193); a lane's, every task it holds and its story (COPL-272), which ends the lane there. */
     let watched = reported.is_some_and(|ws| ws.pull_requests);
     let mut review = interval_at(Instant::now(), limits.review_every);
     let mut wait = ReviewWait::default();
-    let mut watching: Option<String> = None;
     let exit = loop {
         tokio::select! {
             status = child.wait() => {
@@ -827,29 +817,33 @@ async fn supervise(
                 }
             }
             _ = review.tick(), if watched => {
+                /* A lane (COPL-272): its story lands as one PR that names every task it holds, and
+                   review_first on any of them, or on the story, holds it for a person. */
                 let looked = match reported {
-                    Some(ws) if ws.lane => match reporting_on(api, agent, secret, run_id, task_id, ws).await {
-                        Some((id, _)) => {
-                            if watching.as_deref() != Some(id.as_str()) {
-                                wait = ReviewWait::starting();
-                                watching = Some(id.clone());
-                            }
-                            Some(id)
+                    Some(ws) if ws.lane => match api.run(secret, run_id).await {
+                        Ok(r) => r.claims,
+                        Err(e) => {
+                            tracing::debug!(run = %short(run_id), "reading the lane's claims for its PR: {e}");
+                            continue;
                         }
-                        None => None,
                     },
-                    _ => Some(task_id.to_string()),
+                    _ => vec![task_id.to_string()],
                 };
-                let Some(looked) = looked else { continue };
-                match api.task(&agent.token, &looked).await {
-                    Ok(t) => {
-                        if wait.look(waits_for_review(&t), Instant::now(), limits.review_grace) {
-                            tracing::info!(run = %short(run_id), task = %t.key, "its review_first PR has been open {}; stopping it, the merge is a person's", span(limits.review_grace));
-                            stop(&mut child, pid).await;
-                            break Exit::ForReview;
+                let mut waiting = None;
+                for key in &looked {
+                    match api.task(&agent.token, key).await {
+                        Ok(t) if waits_for_review(&t) => {
+                            waiting = Some(t.key);
+                            break;
                         }
+                        Ok(_) => {}
+                        Err(e) => tracing::debug!(run = %short(run_id), "reading the task for its PR: {e}"),
                     }
-                    Err(e) => tracing::debug!(run = %short(run_id), "reading the task for its PR: {e}"),
+                }
+                if wait.look(waiting.is_some(), Instant::now(), limits.review_grace) {
+                    tracing::info!(run = %short(run_id), task = waiting.as_deref().unwrap_or(task_key), "its review_first PR has been open {}; stopping it, the merge is a person's", span(limits.review_grace));
+                    stop(&mut child, pid).await;
+                    break Exit::ForReview;
                 }
             }
             _ = tokio::time::sleep_until(deadline) => {
@@ -932,8 +926,8 @@ async fn reporting_on(
             return None;
         }
     };
-    let branch = workspace::current_branch(&ws.dir).await;
-    let key = lane_task(&run, &ws.key, branch.as_deref())?;
+    let messages = workspace::branch_messages(ws).await;
+    let key = lane_task(&run, &ws.key, &messages)?;
     match api.task(&agent.token, key).await {
         Ok(t) => Some((
             t.id,
@@ -949,19 +943,19 @@ async fn reporting_on(
     }
 }
 
-/// The task a lane run is on (COPL-236): the claim it holds other than its story's. In a stack
-/// (COPL-242) it holds several, the tasks below keeping theirs until their PRs land, and the one
-/// it is on is the one whose branch (`copl-12-short-title`) is checked out; any other claim when
-/// none is.
-fn lane_task<'a>(run: &'a Run, story: &str, branch: Option<&str>) -> Option<&'a str> {
-    let mut tasks = run.claims.iter().map(String::as_str).filter(|k| !k.eq_ignore_ascii_case(story));
-    let on = |k: &str| {
-        branch.is_some_and(|b| {
-            let (b, k) = (b.to_lowercase(), k.to_lowercase());
-            b == k || b.starts_with(&format!("{k}-"))
-        })
-    };
-    tasks.clone().find(|k| on(k)).or_else(|| tasks.next())
+/// The task a lane run is on (COPL-236): the claim it holds other than its story's. Its earlier
+/// tasks keep their claims until the story's one PR lands (COPL-272), so of several it is the
+/// first that no commit on the story's branch names yet (`messages`, newest first), else the one
+/// the newest commit names, else any.
+fn lane_task<'a>(run: &'a Run, story: &str, messages: &[String]) -> Option<&'a str> {
+    let tasks: Vec<&str> = run.claims.iter().map(String::as_str).filter(|k| !k.eq_ignore_ascii_case(story)).collect();
+    let committed = |k: &str| messages.iter().any(|m| workspace::names(m, k));
+    tasks
+        .iter()
+        .find(|k| !committed(k))
+        .or_else(|| messages.iter().find_map(|m| tasks.iter().find(|k| workspace::names(m, k))))
+        .or_else(|| tasks.first())
+        .copied()
 }
 
 /// The runtime's stdout into the run log as it comes, a line at a time: its result line
@@ -1744,21 +1738,33 @@ mod tests {
         }
     }
 
-    /// A lane's task it is on (by its claims and checked-out branch) is watched the same way
-    /// (COPL-242): a review_first PR on it ends the lane after the grace, even when it is open at
-    /// the first look, since the lane started that task. Without review_first it goes on.
+    /// A lane is watched over every task it holds and its story (COPL-272): the story's one PR
+    /// names them all, and review_first on any of them, an earlier task's too, ends the lane after
+    /// the grace once that PR opens during the run. Without review_first it goes on.
     #[tokio::test]
     async fn a_lane_ends_at_its_review_first_pr() {
         for (i, (review_first, want)) in [(true, Exit::ForReview), (false, Exit::TimedOut)].into_iter().enumerate() {
-            let task = format!(
-                r#"{{"id":"t-2","key":"T-2","boardId":"b-1","title":"t","updatedAt":"x","completedAt":null,"reviewFirst":{review_first},"code":[{{"kind":"pull","state":"open"}}]}}"#
-            );
+            let looks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let (url, _) = fake_copland_by(move |call, _| match call {
                 c if c.starts_with("GET /api/runs/") => (
                     200,
-                    r#"{"id":"r","short":"0003","status":"running","claims":["S-1","T-2"]}"#.to_string(),
+                    r#"{"id":"r","short":"0003","status":"running","claims":["S-1","T-1","T-2"]}"#.to_string(),
                 ),
-                "GET /api/tasks/T-2" | "GET /api/tasks/t-2" => (200, task.clone()),
+                "GET /api/tasks/T-1" => {
+                    /* The story's PR opens after a few looks, naming the earlier task too. */
+                    let opened = looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 2;
+                    let code = if opened { r#"[{"kind":"pull","state":"open"}]"# } else { "[]" };
+                    (
+                        200,
+                        format!(
+                            r#"{{"id":"t-1","key":"T-1","boardId":"b-1","title":"t","updatedAt":"x","completedAt":null,"reviewFirst":{review_first},"code":{code}}}"#
+                        ),
+                    )
+                }
+                c if c.starts_with("GET /api/tasks/") => (
+                    200,
+                    r#"{"id":"t-2","key":"T-2","boardId":"b-1","title":"t","updatedAt":"x","completedAt":null,"reviewFirst":false,"code":[{"kind":"pull","state":"open"}]}"#.to_string(),
+                ),
                 _ => (200, r#"{"count":1,"truncated":false}"#.to_string()),
             });
             let scratch = std::env::temp_dir().join(format!("copland-lane-review-{}-{i}", std::process::id()));
@@ -2213,8 +2219,8 @@ mod tests {
         );
     }
 
-    /// COPL-236: a lane's files go to the task its run holds besides the story, and to none
-    /// between tasks.
+    /// COPL-236, COPL-272: a lane's files go to the task its run holds besides the story, and to
+    /// none between tasks.
     #[test]
     fn a_lane_reports_against_the_task_it_holds() {
         let run = |claims: &[&str]| Run {
@@ -2226,16 +2232,19 @@ mod tests {
             handed_off: false,
             stop: false,
         };
-        assert_eq!(lane_task(&run(&["COPL-227"]), "COPL-227", None), None);
-        assert_eq!(lane_task(&run(&["copl-227", "COPL-240"]), "COPL-227", None), Some("COPL-240"));
-        assert_eq!(lane_task(&run(&["COPL-240", "COPL-227"]), "COPL-227", None), Some("COPL-240"));
-        assert_eq!(lane_task(&run(&[]), "COPL-227", None), None);
-        /* COPL-242: a stack holds the tasks below too; the checked-out branch says which it is on. */
-        let stack = run(&["COPL-227", "COPL-240", "COPL-241"]);
-        assert_eq!(lane_task(&stack, "COPL-227", Some("copl-241-the-top")), Some("COPL-241"));
-        assert_eq!(lane_task(&stack, "COPL-227", Some("copl-240-below")), Some("COPL-240"));
-        assert_eq!(lane_task(&stack, "COPL-227", Some("copl-24-not-a-prefix")), Some("COPL-240"));
-        assert_eq!(lane_task(&run(&["COPL-24", "COPL-240"]), "COPL-227", Some("copl-240-x")), Some("COPL-240"));
+        let none: &[String] = &[];
+        assert_eq!(lane_task(&run(&["COPL-227"]), "COPL-227", none), None);
+        assert_eq!(lane_task(&run(&["copl-227", "COPL-240"]), "COPL-227", none), Some("COPL-240"));
+        assert_eq!(lane_task(&run(&["COPL-240", "COPL-227"]), "COPL-227", none), Some("COPL-240"));
+        assert_eq!(lane_task(&run(&[]), "COPL-227", none), None);
+        /* COPL-272: the earlier tasks keep their claims; the one no commit names yet is the one it is on. */
+        let story = run(&["COPL-227", "COPL-240", "COPL-241"]);
+        let msgs = |m: &[&str]| m.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(lane_task(&story, "COPL-227", &msgs(&["COPL-240: below"])), Some("COPL-241"));
+        assert_eq!(lane_task(&story, "COPL-227", &msgs(&["COPL-2410", "COPL-240: below"])), Some("COPL-241"));
+        /* All committed: the newest commit's. */
+        assert_eq!(lane_task(&story, "COPL-227", &msgs(&["copl-241 the top", "COPL-240: below"])), Some("COPL-241"));
+        assert_eq!(lane_task(&story, "COPL-227", &msgs(&["more of COPL-240", "copl-241 the top", "COPL-240"])), Some("COPL-240"));
     }
 
     /// COPL-236: a lane is held to the ceiling like any run, and stopped there the same way, which
