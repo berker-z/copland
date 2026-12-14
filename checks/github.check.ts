@@ -54,6 +54,7 @@ t("a commit status error fails", ciFrom("error") === "failure");
 t("pending", ciFrom("pending") === "pending");
 t("neutral says nothing", ciFrom("neutral") === null);
 t("skipped says nothing", ciFrom("skipped") === null);
+t("a cancelled run says nothing: a newer one superseded it", ciFrom("cancelled") === null);
 
 /* The signature: GitHub's own documented example (docs.github.com, "Validating webhook deliveries"). */
 const SECRET = "It's a Secret to Everybody";
