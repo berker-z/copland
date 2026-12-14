@@ -1140,6 +1140,14 @@ impl AgentLoop {
         if !plan.own.is_empty() {
             tracing::debug!("{} unread item(s) are the agent's own; ignored", plan.own.len());
         }
+        /* On tasks closed since, asking nothing (COPL-222): read in one call, with no claim and no run.
+        Reading is no start, so it goes on while held too. A failure leaves them for the next poll. */
+        if !plan.stale.is_empty() {
+            match self.api.mark_read(&self.agent.token, &plan.stale).await {
+                Ok(()) => tracing::info!("marked {} unread item(s) on closed tasks read; nothing there to answer", plan.stale.len()),
+                Err(e) => tracing::warn!("marking {} item(s) on closed tasks read failed: {e}", plan.stale.len()),
+            }
+        }
         self.guard.retain(&plan);
         /* Held on this machine: the poll goes on so the status stays current, but nothing starts
         or is claimed, as while Copland is down. Runs going are left alone. */
@@ -2547,6 +2555,9 @@ mod tests {
         full: AtomicBool,
         /// The kind of the one inbox item, "assigned" when unset.
         kind: std::sync::Mutex<Option<String>>,
+        /// When the inbox says the item's task closed (COPL-222); unset, it says nothing, as an
+        /// older server did. The item itself is from 2026-10-04T23:00:00Z.
+        closed_at: std::sync::Mutex<Option<String>>,
         /// The ids each `POST /api/inbox/read` named.
         marked: std::sync::Mutex<Vec<serde_json::Value>>,
         /// The plain git remote its board's one repo is at, when it has one (COPL-178).
@@ -2629,10 +2640,14 @@ mod tests {
                 "GET /api/inbox" => {
                     let kind = self.kind.lock().unwrap().clone().unwrap_or_else(|| "assigned".into());
                     let unread = if self.marked.lock().unwrap().is_empty() { 1 } else { 0 };
+                    let closed = match self.closed_at.lock().unwrap().as_deref() {
+                        Some(at) => format!(r#","completedAt":"{at}""#),
+                        None => String::new(),
+                    };
                     let items = if unread == 0 {
                         String::new()
                     } else {
-                        format!(r#"{{"id":"i1","kind":"{kind}","task":{{"id":"t1","key":"COPL-1","title":"one"}},"actor":{{"id":"u-me","handle":"me"}},"via":null,"createdAt":"2026-10-04T23:00:00Z","readAt":null}}"#)
+                        format!(r#"{{"id":"i1","kind":"{kind}","task":{{"id":"t1","key":"COPL-1","title":"one"{closed}}},"actor":{{"id":"u-me","handle":"me"}},"via":null,"createdAt":"2026-10-04T23:00:00Z","readAt":null}}"#)
                     };
                     (200, format!(r#"{{"unread":{unread},"items":[{items}],"next":null}}"#))
                 }
@@ -3372,6 +3387,66 @@ mod tests {
         fake.closed.store(true, Ordering::SeqCst);
         *fake.kind.lock().unwrap() = Some("mentioned".into());
         let l = Looping::start(&fake.start(), "closed-mentioned");
+        assert_eq!(finished(&fake).await["status"], "completed", "the runtime ran");
+        assert_eq!(fake.count("POST /api/inbox/read"), 0);
+        l.stop().await;
+    }
+
+    /// Waits for the fake's first `POST /api/inbox/read`, then a few more polls, so anything
+    /// the daemon would still start has had its chance.
+    async fn marked_then_quiet(fake: &Fake) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.marked.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("marked read");
+        let polls = fake.count("GET /api/inbox");
+        while fake.count("GET /api/inbox") < polls + 3 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// COPL-222: when the inbox already says the task closed, an item there that asks nothing
+    /// (here an assignment) is marked read straight away, with no run started and no claim tried.
+    #[tokio::test]
+    async fn an_item_on_a_task_the_inbox_says_closed_costs_no_run_and_no_claim() {
+        let fake = Arc::new(Fake::default());
+        fake.closed.store(true, Ordering::SeqCst);
+        *fake.closed_at.lock().unwrap() = Some("2026-10-05T01:00:00Z".into());
+        let l = Looping::start(&fake.start(), "stale-assigned");
+        marked_then_quiet(&fake).await;
+        assert_eq!(*fake.marked.lock().unwrap(), [serde_json::json!(["i1"])]);
+        assert_eq!(fake.count("POST /api/runs"), 0, "no run started");
+        assert_eq!(fake.count("POST /api/tasks/t1/claim"), 0, "no claim tried");
+        l.stop().await;
+    }
+
+    /// COPL-222: a mention made before its task closed was answered by the work that closed it:
+    /// marked read, no run.
+    #[tokio::test]
+    async fn a_mention_from_before_its_task_closed_costs_no_run() {
+        let fake = Arc::new(Fake::default());
+        fake.closed.store(true, Ordering::SeqCst);
+        *fake.kind.lock().unwrap() = Some("mentioned".into());
+        *fake.closed_at.lock().unwrap() = Some("2026-10-05T01:00:00Z".into());
+        let l = Looping::start(&fake.start(), "stale-mentioned");
+        marked_then_quiet(&fake).await;
+        assert_eq!(*fake.marked.lock().unwrap(), [serde_json::json!(["i1"])]);
+        assert_eq!(fake.count("POST /api/runs"), 0, "no run started");
+        l.stop().await;
+    }
+
+    /// COPL-222: a mention made after its task closed asks about finished work, and still gets a
+    /// run that answers it; the daemon leaves it for that run to mark read.
+    #[tokio::test]
+    async fn a_mention_made_after_its_task_closed_still_gets_a_run() {
+        let fake = Arc::new(Fake::default());
+        fake.closed.store(true, Ordering::SeqCst);
+        *fake.kind.lock().unwrap() = Some("mentioned".into());
+        *fake.closed_at.lock().unwrap() = Some("2026-10-04T22:00:00Z".into());
+        let l = Looping::start(&fake.start(), "fresh-mentioned");
         assert_eq!(finished(&fake).await["status"], "completed", "the runtime ran");
         assert_eq!(fake.count("POST /api/inbox/read"), 0);
         l.stop().await;

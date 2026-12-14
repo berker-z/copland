@@ -97,6 +97,7 @@ interface Row {
   task_id: string | null;
   number: number | null;
   title: string | null;
+  completed_at: string | null;
   board_id: string | null;
   board_key: string | null;
   board_name: string | null;
@@ -131,7 +132,7 @@ export async function readInbox(env: Env, viewer: Viewer, query: InboxQuery = {}
   ].join("");
   const [rows, count] = await Promise.all([
     env.DB.prepare(
-      `SELECT i.id, i.kind, i.task_id, t.number, t.title, b.id AS board_id, b.key AS board_key, b.name AS board_name,
+      `SELECT i.id, i.kind, i.task_id, t.number, t.title, t.completed_at, b.id AS board_id, b.key AS board_key, b.name AS board_name,
               i.actor_id, u.handle AS actor_handle, u.avatar_key AS actor_avatar, i.via, c.text AS comment,
               m.id AS message_id, m.text AS message, (u.owner_id = i.user_id OR me.owner_id = u.id) AS trusted,
               mc.user_id AS claim_user, mr.id AS claim_run,
@@ -167,7 +168,14 @@ export async function readInbox(env: Env, viewer: Viewer, query: InboxQuery = {}
     kind: r.kind,
     task:
       r.task_id && r.board_id
-        ? { id: r.task_id, key: `${r.board_key}-${r.number}`, title: r.title ?? "", boardId: r.board_id, boardName: r.board_name ?? "" }
+        ? {
+            id: r.task_id,
+            key: `${r.board_key}-${r.number}`,
+            title: r.title ?? "",
+            boardId: r.board_id,
+            boardName: r.board_name ?? "",
+            completedAt: r.completed_at,
+          }
         : null,
     actor: { id: r.actor_id, handle: r.actor_handle, avatar: avatarUrl(r.actor_avatar) },
     via: r.via,

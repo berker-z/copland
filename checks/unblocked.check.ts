@@ -20,7 +20,9 @@ import type { Viewer } from "../src/domain/types.ts";
 const { Changes } = await import("../src/worker/live.ts");
 const { deleteTask, getDependents, patchTask } = await import("../src/worker/routes/tasks.ts");
 const { deleteStage, patchStage } = await import("../src/worker/routes/stages.ts");
-const { readInbox } = await import("../src/worker/routes/inbox.ts");
+const { getInbox, readInbox } = await import("../src/worker/routes/inbox.ts");
+const { CallError, handleMcp } = await import("../src/worker/mcp.ts");
+const { requireWriteScope } = await import("../src/worker/tokens.ts");
 
 const cases: Array<[string, boolean]> = [];
 const t = (name: string, pass: boolean) => cases.push([name, pass]);
@@ -87,6 +89,41 @@ const same = (a: string[], b: string[]) => a.join() === b.join();
   t("changing a closed task again tells nobody", again.added.length === 0);
   const cancelled = await move(sam, a, "dropped");
   t("moving it from done to cancelled (still closed) tells nobody", cancelled.added.length === 0);
+  /* COPL-222: the item says whether its task has closed since, so the daemon needn't try a claim to learn it. */
+  t("an item on an open task says it is open", item?.task?.completedAt === null);
+  await move(sam, b, "done");
+  const later = (await readInbox(env, dev, { unread: true })).items.find((i) => i.id === item?.id);
+  t("and once the task closes, when it closed", typeof later?.task?.completedAt === "string");
+  /* The MCP's inbox tool, the way a client calls it: task_closed_at on that item, with a write token and a read-only one. */
+  for (const scope of ["write", "read"] as const) {
+    const viewer = { ...dev, access: { tokenId: `tk-${scope}`, scope, kind: "personal", client: null } } as unknown as Viewer;
+    const listed = await inboxTool(viewer);
+    const shown = listed?.items.find((i) => i.id === item?.id);
+    t(`the inbox tool says when its task closed (${scope} token)`, shown?.task_closed_at === later?.task?.completedAt);
+    t(`and says nothing of it on an open task's item (${scope} token)`, listed?.items.every((i) => i.id === item?.id || !("task_closed_at" in i)) === true);
+  }
+}
+
+/** The MCP's inbox tool through handleMcp, as a client calls it; null when it answered with an error. */
+async function inboxTool(viewer: Viewer): Promise<{ items: Array<{ id: string; task_closed_at?: string }> } | null> {
+  const call = async <T>(method: string, path: string): Promise<T> => {
+    try {
+      requireWriteScope(viewer, method);
+      if (method !== "GET" || !path.startsWith("/api/inbox")) throw new Error(`no route ${method} ${path}`);
+      return (await (await getInbox(env, viewer, new URL(`https://x.test${path}`))).json()) as T;
+    } catch (error) {
+      const err = error as { message: string; status?: number; code?: string };
+      throw new CallError(err.message, err.status ?? 500, err.code ?? null);
+    }
+  };
+  const request = new Request("https://x.test/mcp", {
+    method: "POST",
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "inbox", arguments: {} } }),
+  });
+  const out = (await (await handleMcp(request, viewer, call as never, async () => {}, "https://x.test")).json()) as {
+    result: { content: Array<{ text: string }>; isError?: boolean };
+  };
+  return out.result.isError ? null : JSON.parse(out.result.content[0].text);
 }
 
 /* Two dependencies: only the last one closing frees it. */

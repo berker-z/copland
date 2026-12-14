@@ -38,6 +38,13 @@
 //!   ever answer them and its memory would not outlive a restart. A mention
 //!   on a closed task still gets a run that answers without a claim, and
 //!   that run marks it read.
+//! - Before any of that, an item whose task the inbox already says is closed
+//!   (COPL-222) is stale unless it is a mention made after the task closed:
+//!   anything else there was answered by the work that closed it, or asks
+//!   nothing. Stale items never become a wake. The poll marks them read in
+//!   one call and says how many once, so a backlog of them after a night
+//!   with no daemon costs no claim attempt each and no run. A mention made
+//!   after the task closed asks about finished work, and goes on as above.
 //! - Once a task has no unread items, its memory is dropped; so is that of a
 //!   message once it is read.
 //! - Nothing reaches a run once it has started: what arrives while one is
@@ -48,7 +55,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::api::{InboxItem, ReadyTask};
+use crate::api::{InboxItem, ReadyTask, TaskRef};
 use crate::runner::Brief;
 
 /// Who the agent is, as the server says: what its own items are told apart by.
@@ -115,6 +122,9 @@ pub struct Plan {
     pub messages: Vec<Message>,
     /// Other items with no task, which nothing handles.
     pub taskless: Vec<String>,
+    /// Items on tasks that have closed since, which ask nothing of the agent (COPL-222): marked
+    /// read in one call, with no claim attempt and no run.
+    pub stale: Vec<String>,
 }
 
 /// The message an item carries, when it is one.
@@ -176,6 +186,10 @@ pub fn plan(me: &Identity, items: &[InboxItem]) -> Plan {
             plan.taskless.push(item.id.clone());
             continue;
         };
+        if stale(item, task) {
+            plan.stale.push(item.id.clone());
+            continue;
+        }
         let wake = by_task.entry(task.id.clone()).or_insert_with(|| Wake {
             task_id: task.id.clone(),
             task_key: task.key.clone(),
@@ -197,6 +211,16 @@ pub fn plan(me: &Identity, items: &[InboxItem]) -> Plan {
     plan.wakes
         .sort_by(|a, b| a.oldest.cmp(&b.oldest).then_with(|| a.task_id.cmp(&b.task_id)));
     plan
+}
+
+/// An item on a task that has closed since, asking nothing of the agent (COPL-222): anything but
+/// a mention, or a mention made before the task closed, which the work that closed it answered.
+/// A mention made after it closed asks about finished work, and still gets a run.
+fn stale(item: &InboxItem, task: &TaskRef) -> bool {
+    match &task.completed_at {
+        None => false,
+        Some(closed) => item.kind != "mentioned" || item.created_at <= *closed,
+    }
 }
 
 /// What to do when the claim is refused, by the server's reason (its `code`).
@@ -333,7 +357,7 @@ impl WakeGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::{Actor, TaskRef};
+    use crate::api::Actor;
 
     fn me() -> Identity {
         Identity {
@@ -360,6 +384,7 @@ mod tests {
                 id: t.into(),
                 key: t.to_uppercase(),
                 title: String::new(),
+                completed_at: None,
             }),
             actor: Actor {
                 id: Some(actor_id),
@@ -395,6 +420,47 @@ mod tests {
         assert_eq!(p.taskless, ["i0"]);
         let order: Vec<_> = p.wakes.iter().map(|w| (w.task_id.as_str(), w.items.len())).collect();
         assert_eq!(order, [("b", 2), ("a", 1)]);
+    }
+
+    /// An item whose task the inbox says closed at `closed`.
+    fn on_closed(mut i: InboxItem, closed: &str) -> InboxItem {
+        if let Some(t) = i.task.as_mut() {
+            t.completed_at = Some(closed.into());
+        }
+        i
+    }
+
+    #[test]
+    fn items_on_a_closed_task_are_stale_except_a_mention_made_after_it_closed() {
+        let closed = "2026-01-02T00:00:00.000Z";
+        let items = [
+            on_closed(kind_item("i1", "assigned", Some("a"), "sam", "2026-01-01T00:00:00.000Z"), closed),
+            on_closed(kind_item("i2", "commented", Some("a"), "sam", "2026-01-03T00:00:00.000Z"), closed),
+            on_closed(kind_item("i3", "unblocked", Some("a"), "sam", "2026-01-03T00:00:00.000Z"), closed),
+            /* Asked before it closed: the work that closed it answered. */
+            on_closed(kind_item("i4", "mentioned", Some("a"), "sam", "2026-01-01T00:00:00.000Z"), closed),
+            /* Asked after: about finished work, still a run. */
+            on_closed(kind_item("i5", "mentioned", Some("a"), "sam", "2026-01-03T00:00:00.000Z"), closed),
+            /* An open task is untouched. */
+            kind_item("i6", "commented", Some("b"), "sam", "2026-01-01T00:00:00.000Z"),
+        ];
+        let p = plan(&me(), &items);
+        assert_eq!(p.stale, ["i1", "i2", "i3", "i4"]);
+        let wakes: Vec<_> = p.wakes.iter().map(|w| (w.task_id.as_str(), w.items.clone(), w.mentioned)).collect();
+        assert_eq!(
+            wakes,
+            [("b", vec!["i6".to_string()], false), ("a", vec!["i5".to_string()], true)]
+        );
+    }
+
+    #[test]
+    fn a_closed_task_with_nothing_fresh_makes_no_wake() {
+        let p = plan(
+            &me(),
+            &[on_closed(kind_item("i1", "mentioned", Some("a"), "sam", "2026-01-01T00:00:00.000Z"), "2026-01-01T00:00:00.000Z")],
+        );
+        assert_eq!(p.stale, ["i1"], "a mention at the very moment it closed counts as before");
+        assert!(p.wakes.is_empty());
     }
 
     #[test]

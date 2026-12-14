@@ -708,7 +708,8 @@ export interface InboxItem {
   id: string;
   kind: "assigned" | "mentioned" | "commented" | "message" | "unblocked";
   /** Null only for a message that points at no task. */
-  task: { id: string; key: string; title: string; boardId: string; boardName: string } | null;
+  /** completedAt: when the task closed (done or cancelled), null while open (COPL-222: the daemon skips a claim attempt on a closed one). */
+  task: { id: string; key: string; title: string; boardId: string; boardName: string; completedAt: string | null } | null;
   actor: { id: string; handle: string; avatar: string | null };
   /** What the actor came through, when it was not the web app ("Claude Code"). */
   via: string | null;

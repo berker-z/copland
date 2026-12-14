@@ -458,6 +458,7 @@ mod tests {
                 id: key.to_lowercase(),
                 key: key.into(),
                 title: format!("{key} title"),
+                completed_at: None,
             }),
             actor: Actor {
                 id: Some("u2".into()),

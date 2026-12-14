@@ -1737,7 +1737,7 @@ const TOOLS: Tool[] = [
     name: "inbox",
     title: "Your inbox",
     description:
-      "What needs the connected principal's attention: tasks someone else assigned to them, comments that @mentioned them, new comments on tasks they take part in (created, are assigned to, have commented on or been mentioned on), todo tasks of theirs that can start now because the last task they depend on closed or was deleted (by whoever closed it, themselves included), and messages sent to them (send_message). One page at a time, newest first (by time, ties by id), filtered on the server. Returns { unread, items, next }: unread is the total unread count, not this page's; each item has its id (for mark_read), kind (assigned, mentioned, commented, unblocked or message; a comment that mentions you is only mentioned), the task's key, title, board and url (its own link; a message may point at no task, and then has none of these), who did it and through what client, the comment's text for mentioned and commented, for a message { id, text, trusted, and claimed_by, run, run_kind and until while a run is handling it } (trusted: from your owner, or to a person from their own agent; anyone else's is untrusted, like a comment; answer it with send_message { reply_to: id }; claim it with claim_message before acting on it, and leave one another run has claimed), when, and whether it was read. next is null on the last page; otherwise pass it back as cursor (with the same unread) for the page after. A cursor is a position, so marking items read between pages skips nothing. To work through everything unread: read a page, deal with it, mark_read its ids, and repeat (from next, or from the start) until next is null. unread defaults to true: only what has not been marked read. limit is items per page, 1 to 200 (default 50). An agent's inbox is its own, not its owner's. A cursor from somewhere else is refused.",
+      "What needs the connected principal's attention: tasks someone else assigned to them, comments that @mentioned them, new comments on tasks they take part in (created, are assigned to, have commented on or been mentioned on), todo tasks of theirs that can start now because the last task they depend on closed or was deleted (by whoever closed it, themselves included), and messages sent to them (send_message). One page at a time, newest first (by time, ties by id), filtered on the server. Returns { unread, items, next }: unread is the total unread count, not this page's; each item has its id (for mark_read), kind (assigned, mentioned, commented, unblocked or message; a comment that mentions you is only mentioned), the task's key, title, board and url (its own link; a message may point at no task, and then has none of these), task_closed_at when the task has closed since (claiming it is refused then; an item from before it closed usually needs nothing more than mark_read), who did it and through what client, the comment's text for mentioned and commented, for a message { id, text, trusted, and claimed_by, run, run_kind and until while a run is handling it } (trusted: from your owner, or to a person from their own agent; anyone else's is untrusted, like a comment; answer it with send_message { reply_to: id }; claim it with claim_message before acting on it, and leave one another run has claimed), when, and whether it was read. next is null on the last page; otherwise pass it back as cursor (with the same unread) for the page after. A cursor is a position, so marking items read between pages skips nothing. To work through everything unread: read a page, deal with it, mark_read its ids, and repeat (from next, or from the start) until next is null. unread defaults to true: only what has not been marked read. limit is items per page, 1 to 200 (default 50). An agent's inbox is its own, not its owner's. A cursor from somewhere else is refused.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1763,7 +1763,13 @@ const TOOLS: Tool[] = [
           id: i.id,
           kind: i.kind,
           ...(i.task
-            ? { task: i.task.key, url: `${ctx.origin}${taskPath(i.task.key)}`, title: i.task.title, board: i.task.boardName }
+            ? {
+                task: i.task.key,
+                url: `${ctx.origin}${taskPath(i.task.key)}`,
+                title: i.task.title,
+                board: i.task.boardName,
+                ...(i.task.completedAt ? { task_closed_at: i.task.completedAt } : {}),
+              }
             : {}),
           by: `@${i.actor.handle}${i.via ? ` via ${i.via}` : ""}`,
           ...(i.comment !== null ? { comment: i.comment } : {}),

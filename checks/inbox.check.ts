@@ -13,7 +13,7 @@ const cases: Array<[string, boolean]> = [];
 const t = (name: string, pass: boolean) => cases.push([name, pass]);
 
 type Item = Pick<InboxItem, "id" | "kind" | "task" | "readAt">;
-const on = (id: string) => ({ id, key: id.toUpperCase(), title: id, boardId: "b", boardName: "b" });
+const on = (id: string) => ({ id, key: id.toUpperCase(), title: id, boardId: "b", boardName: "b", completedAt: null });
 const item = (id: string, kind: InboxItem["kind"], task: string | null, read = false): Item => ({
   id,
   kind,

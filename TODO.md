@@ -588,7 +588,10 @@ docs/DESIGN.md under Touch.
   MCP config carrying the run secret) in its working directory, keep the run
   alive, finish it on exit (0 completed, else failed; cancelled on
   SIGINT/SIGTERM). A wake guard keeps it from relaunching on items a run
-  already saw. Tested locally with a curl stub and one real Claude Code run
+  already saw. Tested locally with a curl stub and one real Claude Code run.
+  Items on tasks closed since cost no claim attempt and no run: the inbox
+  says when each task closed, and the daemon marks them read in one call,
+  except a mention made after the close (COPL-222)
 - The daemon proof's gaps (COPL-49 to COPL-53): a claim refusal carries a
   `code` (closed, assigned_elsewhere, claimed). The daemon comes back to a
   task once the run that held it ends, launches without a claim to answer

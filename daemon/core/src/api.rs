@@ -48,6 +48,10 @@ pub struct TaskRef {
     pub id: String,
     pub key: String,
     pub title: String,
+    /// When the task closed, None while it is open (COPL-222). Missing from an older server,
+    /// which leaves the daemon to learn it from a refused claim, as before.
+    #[serde(default)]
+    pub completed_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
