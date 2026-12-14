@@ -253,6 +253,30 @@ t("a run in flight shows as busy, with its stream and running tools", drawn.live
 const unanswered = deskLines({ entries: [], docs: { "pi.live": { runFailure: { reason: "turn_limit" } } } });
 t("a run that ended unanswered says why", !unanswered.live.busy && /too many steps/.test(unanswered.live.failure ?? ""));
 t("no view yet is an empty chat", deskLines(null).lines.length === 0);
+
+/* --- how full the context is (COPL-258) --- */
+const { contextFigure, contextFull, DESK_CONTEXT_WINDOW } = await import("../src/domain/desk.ts");
+const called = (id: string, usage?: Record<string, number>) => ({ id, kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "text", text: "ok" }], usage }] });
+const filled = (...entries: object[]) => deskLines({ entries: entries as never, docs: {} }).live.context;
+t(
+  "the context is the last model call's prompt tokens, cached ones included",
+  filled(called("1", { input: 5000, output: 900 }), called("2", { input: 3000, cacheRead: 9000, cacheWrite: 100, output: 40 })) === 12100,
+);
+t(
+  "a call that reported nothing keeps the last figure; a new chat clears it until the next call",
+  filled(called("1", { input: 7000 }), called("2", { input: 0 }), called("3")) === 7000 &&
+    filled(called("1", { input: 7000 }), { id: "r", kind: "pi.reset" }) === null &&
+    filled(called("1", { input: 7000 }), { id: "r", kind: "pi.reset" }, called("2", { input: 6000 })) === 6000 &&
+    deskLines(null).live.context === null,
+);
+t("the figure reads 12k / 128k, small counts whole", contextFigure(12_100) === "12k / 128k" && contextFigure(950) === "950 / 128k");
+t("it warns past half the window", !contextFull(DESK_CONTEXT_WINDOW / 2) && contextFull(DESK_CONTEXT_WINDOW / 2 + 1));
+const piModels = JSON.parse((await import("node:fs")).readFileSync("node_modules/@earendil-works/pi-ai/dist/providers/data/cloudflare-workers-ai.json", "utf8")) as Record<string, Record<string, { contextWindow?: number }>>;
+const deskModel = /const MODEL = "([^"]+)"/.exec((await import("node:fs")).readFileSync("src/worker/desk.ts", "utf8"))?.[1];
+t(
+  "the window is the one Pi knows for Desk's model",
+  Object.values(piModels).some((group) => deskModel !== undefined && group[`chat:${deskModel}`]?.contextWindow === DESK_CONTEXT_WINDOW),
+);
 const { plainText, parseDeskDecision, PROPOSE_DEFINITION, PROPOSE_TOOL, proposalReplyResult } = await import("../src/domain/desk.ts");
 
 /* --- proposals (COPL-255) --- */

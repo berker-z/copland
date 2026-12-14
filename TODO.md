@@ -94,7 +94,9 @@ removable: its agent and its tables come out with one migration, and the
       with the Pi packages, under the Free plan's 3 MB, and the `AI`
       binding and the new `v2` Durable Object migration need a deploy.
 - [ ] Desk's transcript only grows. "New chat" (a Pi reset) starts a fresh
-      context; nothing compacts or trims old ones yet.
+      context; nothing compacts or trims old ones, by choice: the pane's
+      header shows how full it is (`12k / 128k`, yellow past half,
+      COPL-258) and the person decides.
 - [ ] Nothing merged yet: the branches `copl-252-…` onwards are stacked.
 
 ### Phones and small screens
