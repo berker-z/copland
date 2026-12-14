@@ -4,6 +4,7 @@
      POST   /api/tasks/:id/merge-lock  { repo? } → MergeTake
      DELETE /api/tasks/:id/merge-lock  { repo? } → { released: boolean, lock: MergeLock }
      GET    /api/tasks/:id/merge-lock            → { locks: MergeLock[] }
+     GET    /api/tasks/:id/merge-check?repo&main → MergeCheck (COPL-297)
 
    Taking it needs a live claim on the task, held by one of the caller's runs
    (a supervised run's own, or the interactive run of a chat session), and
@@ -30,7 +31,20 @@
    task or handle.
    ========================================================================== */
 
-import { MERGE_LOCK_MAX_MS, MERGE_TURN_MS, mergeLine, turnDue, type MergeLine, type MergeLock, type MergePlace, type MergeTake, type MergeTurnRow } from "@/domain/mergeLock";
+import {
+  MERGE_LOCK_MAX_MS,
+  MERGE_TURN_MS,
+  mergeLine,
+  turnDue,
+  type MergeCheck,
+  type MergeCheckItem,
+  type MergeLine,
+  type MergeLock,
+  type MergePlace,
+  type MergeTake,
+  type MergeTurnRow,
+} from "@/domain/mergeLock";
+import { branchHead, repoDefaultBranch, repoToken } from "../githubApp";
 import { INTERACTIVE_LEASE_MS, RUN_LEASE_MS } from "@/domain/runs";
 import type { Viewer } from "@/domain/types";
 import type { Env } from "../env";
@@ -336,6 +350,119 @@ export async function getMergeLock(env: Env, viewer: Viewer, id: string): Promis
     locks.push(lockOf(repo, line, await seenBoards(db, viewer, line)));
   }
   return json({ locks });
+}
+
+/** What a pre-merge check says it is, every time (COPL-297). */
+export const MERGE_CHECK_ADVISORY =
+  "Checked just now: the claim, the lock and review_first from Copland's own records, main from GitHub. This is a check, not a fence: the merge lock is cooperative, an expired hold revokes nothing, and anyone with push rights can still merge without asking. What it says holds only at the moment of the check, so merge right after it; if it fails, don't merge: take the lock again, or queue and hand off.";
+
+/** The head of a GitHub repo's default branch, through the App; null when the App can't read it. */
+async function githubMainHead(env: Env, repo: string): Promise<string | null> {
+  const token = await repoToken(env, repo);
+  if (!token) return null;
+  return branchHead(token, repo, await repoDefaultBranch(token, repo));
+}
+
+/**
+ * GET /api/tasks/:id/merge-check?repo&main (COPL-297): may the calling run
+ * merge now? Checked at the call: its run holds a live claim on the task, it
+ * holds the repo's lock for the task by the same rules the line keeps (within
+ * the ceiling, through that run, so a run replaced or a hold expired never
+ * passes), no person has to merge it (review_first on the task, or on an open
+ * task of a story), and, given `main`, the default branch is still at that
+ * commit (GitHub's, through the App; not checked on a plain remote, where git
+ * refuses a push that isn't a fast-forward). A lane checks by its story, as it
+ * took the lock. Reading needs the viewer role; only the holding run passes.
+ */
+export async function getMergeCheck(
+  request: Request,
+  env: Env,
+  viewer: Viewer,
+  id: string,
+  mainHead: (env: Env, repo: string) => Promise<string | null> = githubMainHead,
+): Promise<Response> {
+  const db = env.DB;
+  const { task, board } = await taskFor(env, viewer, await taskIdOf(env, id), "viewer");
+  const url = new URL(request.url);
+  const repo = await repoOf(db, board.id, { repo: url.searchParams.get("repo") ?? undefined });
+  const main = (url.searchParams.get("main") ?? "").trim().toLowerCase();
+  if (main && !/^[0-9a-f]{7,40}$/.test(main)) throw badRequest("`main` must be the default branch's commit you checked against (`git rev-parse origin/main`)");
+
+  const claim = await db
+    .prepare(`SELECT c.run_id, r.user_id FROM task_claims c JOIN runs r ON r.id = c.run_id WHERE c.task_id = ?1 AND ${LIVE_CLAIM}`)
+    .bind(task.id)
+    .first<{ run_id: string; user_id: string }>();
+  /* The calling run: a supervised run's own, or the caller's run that holds the claim (a chat session's). */
+  const run = viewer.access?.runId ?? (claim?.user_id === viewer.user.id ? claim.run_id : null);
+  const checks: MergeCheckItem[] = [];
+  checks.push(
+    !run || !claim
+      ? { name: "claim", ok: false, says: `no run of yours holds a live claim on ${task.key}: claim it again (claim_task), a lane by its story` }
+      : claim.run_id !== run
+        ? { name: "claim", ok: false, says: `another run holds ${task.key} now: this one was replaced, so it doesn't merge` }
+        : { name: "claim", ok: true, says: `this run holds ${task.key}` },
+  );
+
+  const hold = await db
+    .prepare(`SELECT m.run_id, m.held_since, ${HOLDS("m")} AS valid FROM merge_turns m WHERE m.repo = ?5 AND m.task_id = ?6`)
+    .bind(...cutoffs(Date.now()), repo, task.id)
+    .first<{ run_id: string | null; held_since: string | null; valid: number }>();
+  const holds = !!run && hold?.held_since != null && hold.run_id === run && hold.valid === 1;
+  checks.push(
+    holds
+      ? { name: "lock", ok: true, says: `this run holds ${repo}'s merge lock for ${task.key}` }
+      : !hold
+        ? { name: "lock", ok: false, says: `${task.key} has no place on ${repo}'s merge lock: take it (merge_lock), a lane by its story` }
+        : hold.held_since === null
+          ? { name: "lock", ok: false, says: `${task.key} is queued for ${repo}'s merge lock, not holding it: wait for its turn` }
+          : hold.run_id !== run
+            ? { name: "lock", ok: false, says: `${repo}'s merge lock for ${task.key} is another run's: take it again with this one` }
+            : { name: "lock", ok: false, says: `this run's hold on ${repo}'s merge lock has expired (held past 30 minutes, or its run's lease lapsed): take it again` },
+  );
+
+  const held =
+    task.level === "story"
+      ? (
+          await db
+            .prepare(
+              `SELECT b.key || '-' || k.number AS key FROM tasks k JOIN boards b ON b.id = k.board_id
+                WHERE k.parent_id = ?1 AND k.review_first = 1 AND k.completed_at IS NULL AND k.deleted_at IS NULL ORDER BY k.number`,
+            )
+            .bind(task.id)
+            .all<{ key: string }>()
+        ).results.map((r) => r.key)
+      : [];
+  checks.push(
+    task.reviewFirst || held.length
+      ? { name: "review_first", ok: false, says: `a person merges ${task.key} (review_first${held.length ? ` on ${held.join(", ")}` : ""}): open the PR, comment, and end your run` }
+      : { name: "review_first", ok: true, says: "review_first is off: the run merges it" },
+  );
+
+  const passed = checks.every((c) => c.ok);
+  const github = (await db.prepare(`SELECT kind FROM board_repos WHERE board_id = ?1 AND repo = ?2`).bind(board.id, repo).first<{ kind: string }>())?.kind === "github";
+  let head: string | null = null;
+  if (!main) checks.push({ name: "main", ok: null, says: "not checked: pass main, the default branch's commit you checked against" });
+  else if (!github) checks.push({ name: "main", ok: null, says: "not checked on a plain git remote: a push to main that isn't a fast-forward is refused there" });
+  else if (!passed) checks.push({ name: "main", ok: null, says: "not checked: an earlier check failed" });
+  else {
+    head = await mainHead(env, repo).catch(() => null);
+    checks.push(
+      head === null
+        ? { name: "main", ok: null, says: `not checked: Copland couldn't read ${repo}'s default branch from GitHub` }
+        : head.startsWith(main)
+          ? { name: "main", ok: true, says: `the default branch is still at ${head.slice(0, 7)}` }
+          : { name: "main", ok: false, says: `the default branch has moved on to ${head.slice(0, 7)} since ${main.slice(0, 7)}: bring it in, re-check, and check again` },
+    );
+  }
+  const ok = checks.every((c) => c.ok !== false);
+  return json({
+    ok,
+    repo,
+    task: task.key,
+    checks,
+    ...(holds && hold?.held_since ? { hold: { since: hold.held_since, until: new Date(Date.parse(hold.held_since) + MERGE_LOCK_MAX_MS).toISOString() } } : {}),
+    advisory: MERGE_CHECK_ADVISORY,
+  } satisfies MergeCheck);
 }
 
 /**

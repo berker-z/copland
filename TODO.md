@@ -56,6 +56,11 @@ board doc "orchestration hardening, later".
       the task still first, a take never jumps a task that joined meanwhile,
       and a run's end lets go only of its own run's holds.
       `checks/mergeRaces.check.ts` interleaves each.
+- [x] A pre-merge check (COPL-297): `merge_lock { action: check, main }`
+      (`GET /api/tasks/:id/merge-check`) verifies the run still holds the
+      task and a valid hold, that review_first is off, and that GitHub's
+      main is where the run checked it. The guide has it as the last step
+      before the merge. Advisory: nothing stops a merge made without it.
 
 ### Which box runs each agent (COPL-262)
 
