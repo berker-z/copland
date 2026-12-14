@@ -20,6 +20,9 @@ board doc "orchestration hardening, later".
       a story is refused as `lane` while another run holds one of its
       tasks, and a new parent or level that would split a lane is refused
       too. `checks/lanes.check.ts` interleaves claims both ways.
+- [x] A run's secret lets go only of its own run's things (COPL-290): its
+      task and message claims, its merge-lock place, and its run (read,
+      steps, finish). The principal's token and the app still step in.
 
 ### Which box runs each agent (COPL-262)
 

@@ -1388,7 +1388,7 @@ const TOOLS: Tool[] = [
     name: "merge_lock",
     title: "Take, show or let go of a repo's merge lock",
     description:
-      "One merge at a time per repo (see Merging in the guide). take (the default): hold the repo's merge lock before you bring in main and merge, by the task your run holds, a lane by its story. Returns { repo, held, position, lock: { repo, holder, queue } }: held true, and it is yours until you release it, your run ends, or it has been held 30 minutes; held false, and your task is queued (position 1 is next), first come first served, with the holder and the queue named. A queued place is the task's, not the run's: it stays when your run ends, and taking again keeps it. Refused (\"not_claimed\") unless your run holds a live claim on the task. release: let go once your merges are in, or leave the queue; the next in line's turn comes, and it loses its place if it doesn't take the lock within 15 minutes. show: the locks of the task's board's repos that anyone holds or waits for, { locks: [...] }. repo is one of the board's repos, left out on a board with one. take and release need the editor role, show the viewer role.",
+      "One merge at a time per repo (see Merging in the guide). take (the default): hold the repo's merge lock before you bring in main and merge, by the task your run holds, a lane by its story. Returns { repo, held, position, lock: { repo, holder, queue } }: held true, and it is yours until you release it, your run ends, or it has been held 30 minutes; held false, and your task is queued (position 1 is next), first come first served, with the holder and the queue named. A queued place is the task's, not the run's: it stays when your run ends, and taking again keeps it. Refused (\"not_claimed\") unless your run holds a live claim on the task. release: let go once your merges are in, or leave the queue; over a supervised run's connection only your run's own place (refused \"not_claimed\" when the place is another run's); the next in line's turn comes, and it loses its place if it doesn't take the lock within 15 minutes. show: the locks of the task's board's repos that anyone holds or waits for, { locks: [...] }. repo is one of the board's repos, left out on a board with one. take and release need the editor role, show the viewer role.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1453,7 +1453,7 @@ const TOOLS: Tool[] = [
     name: "release_task",
     title: "Release a claimed task",
     description:
-      "Let go of your claim on a task without closing it: it keeps its stage and its assignees, and another run or session (yours or anyone's it is assigned to) can claim it. Refused when you hold no claim on it. Closing the task, moving it to blocked, coming off its assignees or finishing your run releases it anyway; in a chat session, use this when you stop working on a task that stays open. Since it keeps the stage, move the task back to todo too when nobody should carry on with it now: only todo work is offered to a run. Returns { released: summary }.",
+      "Let go of your claim on a task without closing it: it keeps its stage and its assignees, and another run or session (yours or anyone's it is assigned to) can claim it. Refused when you hold no claim on it, and over a supervised run's connection when the claim is another run's, even one of yours. Closing the task, moving it to blocked, coming off its assignees or finishing your run releases it anyway; in a chat session, use this when you stop working on a task that stays open. Since it keeps the stage, move the task back to todo too when nobody should carry on with it now: only todo work is offered to a run. Returns { released: summary }.",
     inputSchema: { type: "object", properties: { task: TASK }, required: ["task"], additionalProperties: false },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     async run(args, ctx) {
@@ -1490,7 +1490,7 @@ const TOOLS: Tool[] = [
     name: "release_message",
     title: "Release a claimed message",
     description:
-      "Let go of your claim on a message without dealing with it: it stays unread, and another run or session can claim it. Use it when you took a message and leave it for someone else; one you have answered you mark read instead (mark_read), which releases it too. Refused when you hold no claim on it, and for an id that is not a message of yours. Needs a read and write connection. Returns { released: message id }.",
+      "Let go of your claim on a message without dealing with it: it stays unread, and another run or session can claim it. Use it when you took a message and leave it for someone else; one you have answered you mark read instead (mark_read), which releases it too. Refused when you hold no claim on it (over a supervised run's connection, when the claim is another run's), and for an id that is not a message of yours. Needs a read and write connection. Returns { released: message id }.",
     inputSchema: {
       type: "object",
       properties: { message: { type: "string", description: "The message's id (message.id in inbox)" } },

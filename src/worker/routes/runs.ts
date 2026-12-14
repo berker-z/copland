@@ -316,10 +316,16 @@ export async function postRun(request: Request, env: Env, viewer: Viewer, change
   return json({ run: shown, secret } satisfies StartedRun, { status: 201 });
 }
 
-/** A run of the viewer's own, or a 404: nobody else's runs are reachable here. */
+/**
+ * A run of the viewer's own, or a 404: nobody else's runs are reachable
+ * here, and through a run's secret no run but that one (COPL-290), so a
+ * run can't finish or speak for another run of its principal. The token
+ * that starts runs (the launcher) reaches all of the principal's.
+ */
 async function ownRun(db: D1Database, viewer: Viewer, id: string) {
+  const own = viewer.access?.runId;
   const run = await findRun(db, id);
-  if (!run || run.userId !== viewer.user.id) throw notFound("No such run");
+  if (!run || run.userId !== viewer.user.id || (own && run.id !== own)) throw notFound("No such run");
   return run;
 }
 
@@ -715,23 +721,28 @@ export async function postClaim(env: Env, viewer: Viewer, id: string, changes: C
 
 /**
  * DELETE /api/tasks/:id/claim: let it go. The claim must be the viewer's
- * own (any credential of the principal that claimed it); the task keeps its
- * stage and its assignees, only the claim ends.
+ * own: through a run's secret, that run's own claim and no other run's
+ * (COPL-290), so one run of a principal never lets go of what another of
+ * its runs holds; through the principal's token or the app, any claim of
+ * the principal's, which is how a person or the launcher steps in. The task
+ * keeps its stage and its assignees, only the claim ends.
  */
 export async function deleteClaim(env: Env, viewer: Viewer, id: string, changes: Changes): Promise<Response> {
   const db = env.DB;
   const { task, board } = await taskFor(env, viewer, id, "editor");
+  const own = viewer.access?.runId ?? null;
+  const mine = `task_id = ?2 AND user_id = ?3 AND (?4 IS NULL OR run_id = ?4)`;
   const [bump, result] = await db.batch([
     /* Bumped only when there is a claim to let go, so a refusal leaves no gap in the board's versions. */
     db
-      .prepare(
-        `UPDATE boards SET version = version + 1
-          WHERE id = ?1 AND EXISTS (SELECT 1 FROM task_claims WHERE task_id = ?2 AND user_id = ?3) RETURNING version`,
-      )
-      .bind(board.id, task.id, viewer.user.id),
-    db.prepare(`DELETE FROM task_claims WHERE task_id = ?1 AND user_id = ?2`).bind(task.id, viewer.user.id),
+      .prepare(`UPDATE boards SET version = version + 1 WHERE id = ?1 AND EXISTS (SELECT 1 FROM task_claims WHERE ${mine}) RETURNING version`)
+      .bind(board.id, task.id, viewer.user.id, own),
+    /* ?1 unused, so both statements read the same numbers. */
+    db.prepare(`DELETE FROM task_claims WHERE ?1 IS NOT NULL AND ${mine}`).bind(board.id, task.id, viewer.user.id, own),
   ]);
-  if (result.meta.changes === 0) throw notFound(`You hold no claim on ${task.key}`);
+  if (result.meta.changes === 0) {
+    throw notFound(own ? `This run holds no claim on ${task.key}; a claim is let go by the run that holds it` : `You hold no claim on ${task.key}`);
+  }
   changes.board(await boardAudience(db, board.id), await taskChange(db, board.id, versionOf(bump), [task.id]));
   return json(await findTask(db, task.id));
 }
@@ -841,11 +852,13 @@ export async function postMessageClaim(env: Env, viewer: Viewer, id: string, cha
 export async function deleteMessageClaim(env: Env, viewer: Viewer, id: string, changes: Changes): Promise<Response> {
   const db = env.DB;
   const message = await ownMessage(db, viewer, id);
+  /* A run's secret lets go only of its own run's claim (COPL-290), as with a task's. */
+  const own = viewer.access?.runId ?? null;
   const result = await db
-    .prepare(`DELETE FROM message_claims WHERE message_id = ?1 AND user_id = ?2`)
-    .bind(message.id, viewer.user.id)
+    .prepare(`DELETE FROM message_claims WHERE message_id = ?1 AND user_id = ?2 AND (?3 IS NULL OR run_id = ?3)`)
+    .bind(message.id, viewer.user.id, own)
     .run();
-  if (result.meta.changes === 0) throw notFound("You hold no claim on that message");
+  if (result.meta.changes === 0) throw notFound(own ? "This run holds no claim on that message" : "You hold no claim on that message");
   changes.notify([viewer.user.id], "inbox");
   return json({ messageId: message.id, claim: null });
 }

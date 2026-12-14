@@ -101,6 +101,9 @@ t("a message that isn't there is not found", (await outcome(() => claim(run("r1"
 t("someone else can't release it", (await outcome(() => deleteMessageClaim(env, ada, a.id, changes))) === "404" && !!row(a.id));
 t("a claim needs a token", (await outcome(() => claim({ user: person("dev", "agent") }, a.id))) === "403");
 
+/* Only the run holding it lets go through a run's secret (COPL-290). */
+t("another run of the same agent can't release it", (await outcome(() => deleteMessageClaim(env, run("r2"), a.id, changes))) === "404" && row(a.id)?.run_id === "r1");
+
 /* Release, and the next run takes it. */
 await deleteMessageClaim(env, run("r1"), a.id, changes);
 t("release ends the claim, and the message is unclaimed in the inbox", !row(a.id) && (await inboxClaim(a.id)) === null);
