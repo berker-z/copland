@@ -76,6 +76,10 @@ pub struct AgentState {
     /// The account (as shown) whose runs going at once are at their cap, while work of the agent's
     /// waits for a seat there: nothing is claimed or started for it until one is free.
     pub waiting_for_slot: Option<String>,
+    /// This box is off for the agent in Copland (COPL-265): its owner chose another box, or none,
+    /// to run it. Held as by `held` (polling, its socket kept, its host still reported), but a
+    /// release by hand doesn't lift it: only its owner turning this box on does.
+    pub off_in_copland: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,9 +170,9 @@ impl AgentState {
             .map(|t| format!("Copland unavailable since {}", clock(t)))
     }
 
-    /// Whether the loop starts nothing at `now`: held by hand, or out of usage until later.
+    /// Whether the loop starts nothing at `now`: held by hand, off in Copland, or out of usage until later.
     pub fn holds(&self, now: SystemTime) -> bool {
-        self.held || self.until(now).is_some()
+        self.held || self.off_in_copland || self.until(now).is_some()
     }
 
     /// Until when it is out of usage, while that is after `now`.
@@ -205,6 +209,7 @@ impl AgentState {
             out_of_usage: None,
             account: None,
             waiting_for_slot: None,
+            off_in_copland: false,
         }
     }
 }
@@ -248,6 +253,9 @@ mod tests {
         assert_eq!(a.out_of_usage_line(later), None);
         a.held = true;
         assert!(a.holds(later));
+        a.held = false;
+        a.off_in_copland = true;
+        assert!(a.holds(later), "off in Copland holds it too");
     }
 
     #[test]

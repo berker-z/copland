@@ -41,12 +41,15 @@ pub const REVIEW_EVERY: Duration = Duration::from_secs(60);
 /// the run completes (COPL-193): long enough to comment on the task, not to wait for the merge.
 pub const REVIEW_GRACE: Duration = Duration::from_secs(5 * 60);
 
-/// The clocks a run is held to: the ceiling, and how its review_first PR is watched.
+/// The clocks a run is held to: the ceiling, how its review_first PR is watched, and its keepalive.
 #[derive(Debug, Clone, Copy)]
 struct Limits {
     ceiling: Duration,
     review_every: Duration,
     review_grace: Duration,
+    /// How often the run is kept alive, which is also when Copland's word to stop it is read
+    /// (COPL-264).
+    keepalive: Duration,
 }
 
 impl Limits {
@@ -54,6 +57,7 @@ impl Limits {
         ceiling: CEILING,
         review_every: REVIEW_EVERY,
         review_grace: REVIEW_GRACE,
+        keepalive: KEEPALIVE,
     };
 }
 
@@ -313,6 +317,9 @@ pub enum Exit {
     Signal(i32),
     /// The daemon stopped it on shutdown.
     Stopped,
+    /// Copland said stop it (COPL-264, `Run::stop`): its box was turned off, it was asked to hand
+    /// off, and the grace passed. Finished as interrupted, like `Stopped`: no strike.
+    BoxOff,
     /// This run was stopped by hand, from the box (`RunStopper`).
     Cancelled,
     /// The daemon stopped it at the ceiling.
@@ -330,6 +337,7 @@ impl std::fmt::Display for Exit {
             Exit::Code(c) => write!(f, "exit {c}"),
             Exit::Signal(s) => write!(f, "signal {s}"),
             Exit::Stopped => write!(f, "stopped by the daemon"),
+            Exit::BoxOff => write!(f, "stopped: its box was turned off in Copland"),
             Exit::Cancelled => write!(f, "stopped from the box"),
             Exit::TimedOut => write!(f, "stopped at the run ceiling"),
             Exit::ForReview => write!(f, "stopped with its PR open for review"),
@@ -764,7 +772,7 @@ async fn supervise(
 
     tokio::pin!(cancel);
     let deadline = Instant::now() + ceiling;
-    let mut keepalive = interval_at(Instant::now() + KEEPALIVE, KEEPALIVE);
+    let mut keepalive = interval_at(Instant::now() + limits.keepalive, limits.keepalive);
     let mut alive = true;
     /* A worker's worktree: its changed files are reported while it works and once at the end. */
     let reported = workspace.filter(|ws| brief == Brief::Work && !ws.read_only);
@@ -792,6 +800,12 @@ async fn supervise(
             }
             _ = keepalive.tick(), if alive => {
                 match api.run(secret, run_id).await {
+                    Ok(r) if r.stop => {
+                        /* Its box went off in Copland and the run didn't hand off in time (COPL-264). */
+                        tracing::info!(run = %r.short, task = task_key, "its box was turned off in Copland and it is past its time to hand off; stopping it");
+                        stop(&mut child, pid).await;
+                        break Exit::BoxOff;
+                    }
                     Ok(r) => tracing::debug!(run = %r.short, status = %r.status, "keepalive"),
                     Err(e) if e.is_refusal() => {
                         /* The runtime finished the run itself, or it went stale: its secret is dead. */
@@ -1555,6 +1569,74 @@ mod tests {
         assert!(started.elapsed() < GRACE, "took {:?}", started.elapsed());
     }
 
+    /// Copland's word to stop a run (COPL-264, its box turned off and the grace passed) is read at
+    /// a keepalive, which stops the runtime as `BoxOff`: interrupted, no strike. Until then it goes on.
+    #[tokio::test]
+    async fn copland_saying_stop_stops_the_runtime_at_a_keepalive() {
+        for (i, stop) in [true, false].into_iter().enumerate() {
+            let (url, _) = fake_copland_by(move |call, _| match call {
+                c if c.starts_with("GET /api/runs/") => (
+                    200,
+                    format!(r#"{{"id":"r","short":"0004","status":"running","claims":["T-1"],"stop":{stop}}}"#),
+                ),
+                _ => (200, r#"{"count":1,"truncated":false}"#.to_string()),
+            });
+            let scratch = std::env::temp_dir().join(format!("copland-box-off-{}-{i}", std::process::id()));
+            let agent = AgentConfig {
+                url: url.clone(),
+                handle: "me/dev".into(),
+                token: Secret::new("cpl_x"),
+                command: vec!["sleep".into(), "30".into()],
+                workdir: std::env::temp_dir(),
+                client: "test".into(),
+                code_command: None,
+                writable: Vec::new(),
+                runtime: crate::config::Runtime::ClaudeCode,
+                code_dir: "/tmp/copland-code".into(),
+                max_runs: 10,
+                account: None,
+                resume_chains: false,
+            };
+            let api = Api::new(&url).unwrap();
+            let (_tx, shutdown) = watch::channel(false);
+            let started = std::time::Instant::now();
+            let ended = run_until(
+                Launch {
+                    api: &api,
+                    agent: &agent,
+                    handle: "me/dev",
+                    run_id: "00000000-0000-0000-0000-000000000004",
+                    secret: &Secret::new("cplr_x"),
+                    task_id: "t-1",
+                    task_key: "T-1",
+                    brief: Brief::Work,
+                    messages: &[],
+                    state_dir: &scratch,
+                    runtime_dir: &scratch,
+                    workspace: None,
+                    resume: None,
+                    last_word: Backoff::LAST_WORD,
+                },
+                shutdown,
+                std::future::pending(),
+                Limits {
+                    ceiling: Duration::from_millis(1500),
+                    keepalive: Duration::from_millis(50),
+                    ..Limits::RUN
+                },
+            )
+            .await;
+            let _ = fs::remove_dir_all(&scratch);
+            if stop {
+                assert_eq!(ended.exit, Exit::BoxOff);
+                assert!(started.elapsed() < Duration::from_millis(1500), "took {:?}", started.elapsed());
+                assert_eq!(ended.reason().split(" after ").next(), Some("stopped: its box was turned off in Copland"));
+            } else {
+                assert_eq!(ended.exit, Exit::TimedOut, "goes on until told");
+            }
+        }
+    }
+
     /// The clock on a review_first PR (COPL-193) starts when the run sees it open, not before.
     #[test]
     fn a_pr_opened_in_the_run_is_waited_on_for_the_grace_only() {
@@ -1645,6 +1727,7 @@ mod tests {
                     ceiling: Duration::from_millis(1500),
                     review_every: Duration::from_millis(50),
                     review_grace: Duration::from_millis(300),
+                    ..Limits::RUN
                 },
             )
             .await;
@@ -1724,6 +1807,7 @@ mod tests {
                     ceiling: Duration::from_millis(1500),
                     review_every: Duration::from_millis(50),
                     review_grace: Duration::from_millis(300),
+                    ..Limits::RUN
                 },
             )
             .await;
@@ -2138,6 +2222,7 @@ mod tests {
             claims: claims.iter().map(|c| c.to_string()).collect(),
             host: None,
             handed_off: false,
+            stop: false,
         };
         assert_eq!(lane_task(&run(&["COPL-227"]), "COPL-227", None), None);
         assert_eq!(lane_task(&run(&["copl-227", "COPL-240"]), "COPL-227", None), Some("COPL-240"));

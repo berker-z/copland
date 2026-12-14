@@ -28,7 +28,7 @@ use tracing::Instrument;
 
 use crate::account::{Account, Accounts, Seat};
 use crate::api::{
-    ACCOUNT_FULL, Api, ApiError, Backoff, BoardShell, Ending, HostCapabilities, HostReport, InboxItem, MAX_REPOS, Me, OnAccount,
+    ACCOUNT_FULL, Api, ApiError, HOST_OFF, Backoff, BoardShell, Ending, HostCapabilities, HostReport, InboxItem, MAX_REPOS, Me, OnAccount,
     RepoCapability,
     RuntimeCapability,
 };
@@ -197,6 +197,10 @@ pub struct AgentLoop {
     /// Until when Copland said its account is full across machines (COPL-234): nothing starts on it
     /// before then, as if no seat were free here, and the work waits unclaimed for the poll after.
     full_until: Option<tokio::time::Instant>,
+    /// The box's switch in Copland (COPL-265) is to be read at the next poll: at start, when the
+    /// live socket hears the agent change ("agents") or reconnects. Read every poll while the
+    /// socket is down, since nothing would say.
+    switch_due: Arc<AtomicBool>,
 }
 
 /// How often the runtimes' checks are made again for the host report, so a login made or lost
@@ -382,6 +386,7 @@ impl AgentLoop {
             account,
             short: false,
             full_until: None,
+            switch_due: Arc::new(AtomicBool::new(true)),
             slot,
             agent,
             api,
@@ -465,6 +470,10 @@ impl AgentLoop {
                     so the work stays ready, and it is tried again at the next poll. */
                     tracing::info!("{} is at its cap across machines ({said}); waiting for a slot", self.account.shown);
                     self.full_until = Some(tokio::time::Instant::now() + self.poll);
+                }
+                if d.host_off {
+                    /* Copland says this box is off for the agent (COPL-265): no strike, said once by set_off. */
+                    self.set_off(true);
                 }
                 if let Some(e) = d.error {
                     tracing::warn!("{e}");
@@ -701,13 +710,14 @@ impl AgentLoop {
         let (state, slot) = (self.state.clone(), self.slot);
         let heard = wakes.clone();
         let boards = self.boards_heard.clone();
+        let switch = self.switch_due.clone();
         let task = tokio::spawn(
             async move {
                 live::listen(
                     &base,
                     &token,
                     host.as_deref(),
-                    |topic| topic == "inbox" || topic == "board",
+                    |topic| topic == "inbox" || topic == "board" || topic == "agents",
                     move |l| {
                         link_tx.send_replace(l);
                         state.send_if_modified(|s| match s.agents.iter_mut().find(|a| a.slot == slot) {
@@ -722,9 +732,14 @@ impl AgentLoop {
                         if matches!(&h, Heard::Resync) || matches!(&h, Heard::Topics(burst) if burst.contains("board")) {
                             boards.send_modify(|n| *n = n.wrapping_add(1));
                         }
+                        /* The agent changed (its box switched, COPL-265), or anything may have: read the switch, at once. */
+                        let agents = matches!(&h, Heard::Resync) || matches!(&h, Heard::Topics(burst) if burst.contains("agents"));
+                        if agents {
+                            switch.store(true, Ordering::SeqCst);
+                        }
                         match h {
                             Heard::Resync => heard.heard(true, false),
-                            Heard::Topics(burst) => heard.heard(burst.contains("inbox"), burst.contains("board")),
+                            Heard::Topics(burst) => heard.heard(burst.contains("inbox") || agents, burst.contains("board")),
                         }
                     },
                 )
@@ -807,6 +822,53 @@ impl AgentLoop {
             }
             changed
         });
+    }
+
+    /// Whether this box is on for the agent in Copland (COPL-265), read when it is due (see
+    /// `switch_due`) and every poll while the socket is down. Only an agent's token naming its
+    /// host has a switch; a server that doesn't say (older than COPL-263) leaves it on. A read that
+    /// fails is due again at the next poll.
+    async fn read_switch(&mut self) {
+        let Some(host) = self.host.clone().filter(|_| self.is_agent) else {
+            return;
+        };
+        let connected = self
+            .state
+            .borrow()
+            .agents
+            .iter()
+            .any(|a| a.slot == self.slot && a.live == Link::Connected);
+        if !self.switch_due.swap(false, Ordering::SeqCst) && connected {
+            return;
+        }
+        match self.api.me_at(&self.agent.token, &host).await {
+            Ok(me) => self.set_off(me.host.is_some_and(|h| !h.on)),
+            Err(e) => {
+                tracing::debug!("reading whether {host} is on in Copland: {e}");
+                self.switch_due.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// Off in Copland or not (COPL-265), said once when it changes. Off holds the agent as a hold
+    /// by hand does: it polls, keeps its socket and reports its host, and starts nothing.
+    fn set_off(&mut self, off: bool) {
+        let was = self
+            .state
+            .borrow()
+            .agents
+            .iter()
+            .any(|a| a.slot == self.slot && a.off_in_copland);
+        if was == off {
+            return;
+        }
+        let host = self.host.clone().unwrap_or_else(|| "this box".to_string());
+        if off {
+            tracing::info!("{host} is off for this agent in Copland; starting nothing until its owner turns it on");
+        } else {
+            tracing::info!("{host} is on for this agent in Copland");
+        }
+        self.update(|s| s.off_in_copland = off);
     }
 
     /// Every repo checked so far, sorted by repo.
@@ -1128,6 +1190,7 @@ impl AgentLoop {
             }
         }
         self.report_host().await;
+        self.read_switch().await;
         let (unread, items) = self.unread().await?;
         let mut plan: Plan = plan(&me, &items);
         /* Work nobody said anything about but that can start now: a task the agent gave itself, one whose dependencies just closed. */
@@ -1182,10 +1245,19 @@ impl AgentLoop {
                 .iter()
                 .find(|a| a.slot == self.slot)
                 .and_then(|a| a.out_of_usage_line(now));
+            let by_hand = self
+                .state
+                .borrow()
+                .agents
+                .iter()
+                .find(|a| a.slot == self.slot)
+                .is_some_and(|a| a.held);
             match (held, usage) {
                 (true, Some(line)) => tracing::info!("{line}; starting nothing until then"),
-                (true, None) => tracing::info!("held on this machine; starting nothing until released"),
-                (false, _) => tracing::info!("released on this machine"),
+                (true, None) if by_hand => tracing::info!("held on this machine; starting nothing until released"),
+                /* Off in Copland is said by set_off. */
+                (true, None) => {}
+                (false, _) => tracing::info!("starting work again"),
             }
         }
         if held {
@@ -1545,7 +1617,7 @@ struct TaskInfo {
 fn ending_of(exit: &Exit) -> Ending {
     match exit {
         Exit::Code(0) | Exit::ForReview => Ending::Completed,
-        Exit::Stopped | Exit::SpawnFailed(_) => Ending::Interrupted,
+        Exit::Stopped | Exit::BoxOff | Exit::SpawnFailed(_) => Ending::Interrupted,
         Exit::Cancelled => Ending::Cancelled,
         _ => Ending::Failed,
     }
@@ -1670,6 +1742,9 @@ struct Done {
     /// Copland's word that the run's account is at its cap across machines (COPL-234): no run was
     /// started, nothing claimed, and the work waits.
     full: Option<String>,
+    /// Copland refused to start the run because this box is off for the agent (COPL-265): no run
+    /// was started, nothing claimed, no strike. The loop holds the agent until it is on again.
+    host_off: bool,
     /// How its runtime went, as far as its account's usage goes (COPL-195).
     runtime: Runtime,
 }
@@ -1698,6 +1773,7 @@ impl Done {
             claimed: Vec::new(),
             error: Some(error),
             full: None,
+            host_off: false,
             runtime: Runtime::NotLaunched,
         }
     }
@@ -1710,6 +1786,20 @@ impl Done {
             claimed: Vec::new(),
             error: None,
             full: Some(said),
+            host_off: false,
+            runtime: Runtime::NotLaunched,
+        }
+    }
+
+    /// Refused as `host_off` (COPL-265): like `full`, nothing ran and the work waits.
+    fn host_off(wake: Wake) -> Self {
+        Self {
+            wake,
+            remember: None,
+            claimed: Vec::new(),
+            error: None,
+            full: None,
+            host_off: true,
             runtime: Runtime::NotLaunched,
         }
     }
@@ -1721,6 +1811,7 @@ impl Done {
             claimed: Vec::new(),
             error: None,
             full: None,
+            host_off: false,
             runtime: Runtime::NotLaunched,
         }
     }
@@ -1843,8 +1934,14 @@ impl RunCtx {
             match self.session(me, wake, &mut lanes).await {
                 Session::Over(done) => return done,
                 Session::HandedOff(next) => {
+                    if !self.box_on().await {
+                        /* Its box went off in Copland (COPL-265): no fresh session here. Copland put the work
+                        back in todo with the handoff's finish, for the box that is on (COPL-264). */
+                        tracing::info!(task = %next.task_key, "handed off, and this box is off in Copland; not carrying on here");
+                        return Done::ran(next, None, false);
+                    }
                     if !self.merge_turn(&next).await {
-                        /* Shutting down while it waits: nothing to remember, the next start finds it again. */
+                        /* Shutting down, or the box went off, while it waits: nothing to remember, the next start finds it again. */
                         return Done::ran(next, None, false);
                     }
                     wake = next;
@@ -1864,6 +1961,7 @@ impl RunCtx {
         {
             Ok(s) => s,
             Err(e) if e.code() == Some(ACCOUNT_FULL) => return Session::Over(Done::full(wake, full_said(&e))),
+            Err(e) if e.code() == Some(HOST_OFF) => return Session::Over(Done::host_off(wake)),
             Err(e) => return Session::Over(Done::failed(wake, format!("starting a run for {key}: {e}"))),
         };
         let run_id = started.run.id.clone();
@@ -2074,10 +2172,28 @@ impl RunCtx {
         })
     }
 
+    /// Whether this box is on for the agent in Copland (COPL-265), asked now: before a fresh
+    /// session after a handoff, and while one waits for its merge turn. On when it can't be told
+    /// (no host, a person's token, an older server, Copland not answering): a start from a box
+    /// that is off is refused anyway, as `host_off`.
+    async fn box_on(&self) -> bool {
+        let Some(host) = self.host.as_deref() else {
+            return true;
+        };
+        match self.api.me_at(&self.agent.token, host).await {
+            Ok(me) => me.host.is_none_or(|h| h.on),
+            Err(e) => {
+                tracing::debug!("reading whether {host} is on in Copland: {e}");
+                true
+            }
+        }
+    }
+
     /// After a handoff, before the next session (COPL-230): while the task waits in a merge lock's
     /// queue with its turn not yet come, wait, waking on each board change the live socket hears
     /// (its turn coming is one, on the task) and every `MERGE_RECHECK` without one. The runtime isn't
-    /// running meanwhile. False when the daemon is shutting down.
+    /// running meanwhile. False when the daemon is shutting down, or this box goes off in Copland
+    /// meanwhile (COPL-265), which is looked at on each wake.
     async fn merge_turn(&self, wake: &Wake) -> bool {
         let mut heard = self.boards_heard.clone();
         let mut shutdown = self.shutdown.clone();
@@ -2096,6 +2212,10 @@ impl RunCtx {
                 }
                 return true;
             };
+            if said && !self.box_on().await {
+                tracing::info!(task = %wake.task_key, "this box went off in Copland while it waited for its merge turn; not carrying on here");
+                return false;
+            }
             if !said {
                 let holder = lock.holder.as_ref().map_or("nobody yet".to_string(), |h| format!("{} ({})", h.key, h.handle));
                 tracing::info!(task = %wake.task_key, repo = %lock.repo, "waiting for its merge turn: {holder} holds the lock");
@@ -2294,6 +2414,7 @@ impl RunCtx {
         {
             Ok(s) => s,
             Err(e) if e.code() == Some(ACCOUNT_FULL) => return Done::full(wake, full_said(&e)),
+            Err(e) if e.code() == Some(HOST_OFF) => return Done::host_off(wake),
             Err(e) => return Done::failed(wake, format!("starting a run for {n} message(s): {e}")),
         };
         let run_id = started.run.id.clone();
@@ -2583,7 +2704,7 @@ impl RunCtx {
                 || (ended.out_of_usage.is_none()
                     && !matches!(
                         ended.exit,
-                        Exit::Code(0) | Exit::ForReview | Exit::Stopped | Exit::Cancelled
+                        Exit::Code(0) | Exit::ForReview | Exit::Stopped | Exit::BoxOff | Exit::Cancelled
                     )),
             how: Some(if left {
                 format!("{}, {UNFINISHED}", ended.reason())
@@ -2834,6 +2955,12 @@ mod tests {
         same_note: AtomicBool,
         /// How many reads of its merge locks say it waits behind another task (COPL-230).
         merge_waits: std::sync::atomic::AtomicU32,
+        /// The box is off for the agent in Copland (COPL-265): `GET /api/me` says so.
+        off: AtomicBool,
+        /// The box goes off once the first run has finished, as if its owner switched it then.
+        off_after_finish: AtomicBool,
+        /// Starting a run is refused with a 409 `host_off`, whatever `GET /api/me` says.
+        host_off: AtomicBool,
     }
 
     impl Fake {
@@ -2908,7 +3035,17 @@ mod tests {
             let task = task.as_str();
             let run = |status: &str| format!(r#"{{"id":"run-1","short":"run1","status":"{status}","claims":[]}}"#);
             match call {
-                "GET /api/me" => (200, r#"{"user":{"id":"u-dev","kind":"agent","handle":"me/dev"},"access":{"scope":"write","via":"test","runId":null}}"#.into()),
+                "GET /api/me" => {
+                    let off = self.off.load(Ordering::SeqCst)
+                        || (self.off_after_finish.load(Ordering::SeqCst) && self.count("POST /api/runs/run-1/finish") > 0);
+                    (
+                        200,
+                        format!(
+                            r#"{{"user":{{"id":"u-dev","kind":"agent","handle":"me/dev"}},"access":{{"scope":"write","via":"test","runId":null}},"host":{{"hostname":"test-host","on":{}}}}}"#,
+                            !off
+                        ),
+                    )
+                }
                 "GET /api/inbox" => {
                     let kind = self.kind.lock().unwrap().clone().unwrap_or_else(|| "assigned".into());
                     let unread = if self.marked.lock().unwrap().is_empty() { 1 } else { 0 };
@@ -2942,6 +3079,10 @@ mod tests {
                     r#"{"error":"conflict","code":"closed","message":"COPL-1 is closed"}"#.into(),
                 ),
                 "GET /api/tasks/t1" | "POST /api/tasks/t1/claim" => (200, task.into()),
+                "POST /api/runs" if self.host_off.load(Ordering::SeqCst) => (
+                    409,
+                    r#"{"error":"conflict","code":"host_off","message":"test-host is off for @me/dev"}"#.into(),
+                ),
                 "POST /api/runs" if self.full.load(Ordering::SeqCst) => (
                     409,
                     r#"{"error":"conflict","code":"account_full","message":"2 runs going on account 3f2a91 (desk, server), at its cap of 2; start it once one ends"}"#.into(),
@@ -3230,11 +3371,18 @@ mod tests {
     /// each prompt in the worktree. The finishes that landed, the prompts, and the agent's last
     /// run. None when the sandbox can't run here.
     async fn lane_with_handoffs(name: &str, handoffs: u32, same_note: bool) -> Option<(Arc<Fake>, String, crate::state::RunSummary)> {
-        lane_waiting(name, handoffs, same_note, 0).await
+        lane_waiting(name, handoffs, same_note, 0, false).await
     }
 
     /// `lane_with_handoffs`, its first `merge_waits` reads of its merge locks saying it waits.
-    async fn lane_waiting(name: &str, handoffs: u32, same_note: bool, merge_waits: u32) -> Option<(Arc<Fake>, String, crate::state::RunSummary)> {
+    /// With `off_after`, the box goes off in Copland once the first session has finished.
+    async fn lane_waiting(
+        name: &str,
+        handoffs: u32,
+        same_note: bool,
+        merge_waits: u32,
+        off_after: bool,
+    ) -> Option<(Arc<Fake>, String, crate::state::RunSummary)> {
         let root = std::env::temp_dir().join(format!("copland-handoff-{name}-{}", std::process::id()));
         let remote = bare_remote(&root);
         let fake = Arc::new(Fake::default());
@@ -3243,6 +3391,7 @@ mod tests {
         fake.handoffs.store(handoffs, Ordering::SeqCst);
         fake.same_note.store(same_note, Ordering::SeqCst);
         fake.merge_waits.store(merge_waits, Ordering::SeqCst);
+        fake.off_after_finish.store(off_after, Ordering::SeqCst);
         let script = ["sh", "-c", "printf '%s\\n=====\\n' \"$1\" >> prompts.log", "sh", "{prompt}"];
         let mut a = agent(&["true"], Some(&script));
         a.code_dir = root.join("code");
@@ -3252,7 +3401,7 @@ mod tests {
             return None;
         }
         let l = Looping::start_agent(&fake.start(), name, a, false);
-        let sessions = if same_note { 1 } else { handoffs as usize + 1 };
+        let sessions = if same_note || off_after { 1 } else { handoffs as usize + 1 };
         tokio::time::timeout(Duration::from_secs(30), async {
             while fake.count("POST /api/runs/run-1/finish") < sessions
                 || l.state.borrow().agents[0].last_run.is_none()
@@ -3298,7 +3447,7 @@ mod tests {
     /// and starts once the turn has come.
     #[tokio::test]
     async fn a_handoff_waits_for_its_merge_turn() {
-        let Some((fake, prompts, last)) = lane_waiting("merge-turn", 1, false, 3).await else {
+        let Some((fake, prompts, last)) = lane_waiting("merge-turn", 1, false, 3, false).await else {
             return;
         };
         assert_eq!(fake.count("POST /api/runs"), 2, "two sessions");
@@ -3327,6 +3476,22 @@ mod tests {
         assert!(!lock(None, &["COPL-1", "COPL-2"]).waits("COPL-1"));
         assert!(!lock(Some("COPL-1"), &["COPL-2"]).waits("COPL-1"), "it holds it");
         assert!(!lock(Some("COPL-9"), &[]).waits("COPL-1"), "not in line");
+    }
+
+    /// COPL-265: a lane that hands off while its box has gone off in Copland starts no fresh
+    /// session here: Copland put its work back in todo for the box that is on.
+    #[tokio::test]
+    async fn a_handoff_on_a_box_gone_off_starts_no_fresh_session() {
+        let Some((fake, _, last)) = lane_waiting("box-off", 1, false, 0, true).await else {
+            return;
+        };
+        assert_eq!(fake.count("POST /api/runs"), 1, "no second session");
+        assert_eq!(fake.sent("POST /api/runs/run-1/finish")[0].0.clone().unwrap()["status"], "completed");
+        assert!(!last.failed, "{last:?}");
+        assert!(
+            fake.sent("GET /api/me").iter().any(|(_, host)| host.as_deref() == Some("test-host")),
+            "the switch is read naming this box"
+        );
     }
 
     /// COPL-245: a handoff that wrote no new note on the story is treated as unfinished: no fresh
@@ -3782,6 +3947,68 @@ mod tests {
             "released, the run went ahead"
         );
         assert_eq!(fake.count("POST /api/tasks/t1/claim"), 1);
+        l.stop().await;
+    }
+
+    /// COPL-265: a box off in Copland is held as by hand: it polls, reports its host, starts and
+    /// claims nothing, and says "off in Copland"; a release here doesn't lift it. Turned on, the
+    /// next read of the switch starts the run.
+    #[tokio::test]
+    async fn a_box_off_in_copland_starts_nothing_until_turned_on() {
+        let fake = Arc::new(Fake::default());
+        fake.off.store(true, Ordering::SeqCst);
+        let mut l = Looping::start_with(&fake.start(), "off-in-copland", &["true"], false);
+        tokio::time::timeout(Duration::from_secs(10), l.state.wait_for(|s| s.agents[0].off_in_copland))
+            .await
+            .expect("off")
+            .unwrap();
+        while fake.count("GET /api/inbox") < 5 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(fake.count("POST /api/runs"), 0, "no run started while off");
+        assert_eq!(fake.count("POST /api/tasks/t1/claim"), 0, "nothing claimed while off");
+        assert!(fake.count("PUT /api/hosts/self") >= 1, "its host is still reported");
+        /* A release here doesn't lift Copland's off. */
+        assert!(l.holder.set(1, false));
+        let polls = fake.count("GET /api/inbox");
+        while fake.count("GET /api/inbox") < polls + 3 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(fake.count("POST /api/runs"), 0, "still nothing after a release here");
+        assert!(l.state.borrow().agents[0].off_in_copland);
+        let status = crate::status::Status::of(&l.state.borrow());
+        assert!(status.agents[0].off_in_copland);
+        assert!(status.render().contains("off in Copland"), "{}", status.render());
+
+        fake.off.store(false, Ordering::SeqCst);
+        assert_eq!(finished(&fake).await["status"], "completed", "turned on, the run went ahead");
+        assert!(!l.state.borrow().agents[0].off_in_copland);
+        l.stop().await;
+    }
+
+    /// COPL-265: a start Copland refuses as `host_off` is no strike: no run to finish, nothing
+    /// claimed, and the agent is held as off.
+    #[tokio::test]
+    async fn a_start_refused_as_host_off_is_no_strike() {
+        let fake = Arc::new(Fake::default());
+        fake.host_off.store(true, Ordering::SeqCst);
+        let l = Looping::start(&fake.start(), "host-off");
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.count("POST /api/runs") < 1 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("a start was tried");
+        let polls = fake.count("GET /api/inbox");
+        while fake.count("GET /api/inbox") < polls + 3 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(fake.count("POST /api/runs/run-1/finish"), 0, "no run to finish, no strike");
+        assert_eq!(fake.count("POST /api/tasks/t1/claim"), 0, "nothing claimed");
+        let st = l.state.borrow().agents[0].clone();
+        assert!(st.last_error.is_none(), "{:?}", st.last_error);
+        assert!(st.last_run.is_none_or(|r| !r.failed));
         l.stop().await;
     }
 

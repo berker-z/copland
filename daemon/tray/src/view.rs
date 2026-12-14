@@ -207,6 +207,7 @@ fn line(a: &Agent) -> String {
     let doing = match (a.runs.as_slice(), a.state.as_str()) {
         ([first], _) => format!("working on {}", on(first.task.as_deref())),
         ([first, rest @ ..], _) => format!("working on {} and {} more", on(first.task.as_deref()), rest.len()),
+        ([], "watching") if a.off_in_copland => "off in Copland".to_string(),
         ([], "watching") => "idle".to_string(),
         ([], state) => state.to_string(),
     };
@@ -269,6 +270,7 @@ mod tests {
             out_of_usage_until: None,
             account: None,
             waiting_for_slot: None,
+            off_in_copland: false,
             runs: vec![],
             repos: vec![],
             missing: None,
@@ -404,9 +406,12 @@ mod tests {
     fn held_alone_is_idle_and_can_be_released() {
         let mut a = agent(4, "berker-z/dev");
         a.held = true;
-        let v = view(Some(&status(vec![a])), None);
+        let v = view(Some(&status(vec![a.clone()])), None);
         assert_eq!(v.icon, Icon::Idle);
         assert_eq!(v.tooltip, ["dev · idle · held"]);
+        /* COPL-265: off in Copland, not idle; a release here doesn't lift it. */
+        a.off_in_copland = true;
+        assert_eq!(line(&a), "dev · off in Copland · held");
         assert_eq!(
             v.menu[2],
             Entry::does("Release dev on this machine", Action::Release { slot: 4 })

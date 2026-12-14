@@ -1294,10 +1294,13 @@ impl Agents {
     }
 }
 
-/// What an agent that starts nothing on this machine at `now` says: out of usage until a reset
-/// (COPL-195), while that is still after `now`, held by hand (COPL-186), or waiting for a slot on
-/// its account (COPL-232).
+/// What an agent that starts nothing on this machine at `now` says: off in Copland (COPL-265),
+/// its owner running it on another box or none; out of usage until a reset (COPL-195), while that
+/// is still after `now`; held by hand (COPL-186); or waiting for a slot on its account (COPL-232).
 fn held(s: &status::Agent, now: SystemTime) -> Option<String> {
+    if s.off_in_copland {
+        return Some("off in Copland".to_string());
+    }
     let until = s.out_of_usage_until.as_deref().and_then(crate::view::parse_utc);
     match s.out_of_usage_line() {
         Some(line) if until.is_some_and(|t| t > now) => Some(line),
@@ -1672,7 +1675,8 @@ mod tests {
         ));
     }
 
-    /// COPL-195: out of usage says until when, not the run that ran out; held by hand says so.
+    /// COPL-195: out of usage says until when, not the run that ran out; held by hand says so, and
+    /// off in Copland (COPL-265).
     #[test]
     fn out_of_usage_says_until_when() {
         let configured = [agent("me/dev", Some(Runtime::Codex))];
@@ -1696,6 +1700,13 @@ mod tests {
             &rows(&configured, &st, None)[0],
             Row::Here { doing: Doing::Held(w), .. } if w == "held on this machine"
         ));
+        /* COPL-265: off in Copland says so, rather than idle, and over a hold by hand. */
+        st.agents[0].off_in_copland = true;
+        assert!(matches!(
+            &rows(&configured, &st, None)[0],
+            Row::Here { doing: Doing::Held(w), .. } if w == "off in Copland"
+        ));
+        st.agents[0].off_in_copland = false;
         st.agents[0].held = false;
         assert!(matches!(
             &rows(&configured, &st, None)[0],
