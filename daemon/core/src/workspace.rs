@@ -68,6 +68,108 @@ pub struct Workspace {
     /// What a lane carries on from (COPL-244): the story it depends on and that story's handoff,
     /// which its prompt quotes. None for any other run.
     pub handoff: Option<crate::chain::Handoff>,
+    /// How a worktree or local branch kept from an earlier run here stood against the branch as
+    /// pushed, when there was something to say (`reconcile`, COPL-295). The prompt says it.
+    pub reconciled: Option<Reconciled>,
+}
+
+/// What `reconcile` found, and did, when work came back to a worktree or local branch this box
+/// kept from before (COPL-295): the task, or the story, may have gone on on another box since.
+/// It only ever moves a clean worktree forward, never loses a commit or an uncommitted change,
+/// and never pushes: everything else it leaves as it was and reports, for the run to resolve.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reconciled {
+    /// It was clean and strictly behind its branch as pushed: fast-forwarded `from` → `to`.
+    FastForwarded { branch: String, from: String, to: String },
+    /// It was clean, with nothing of its own (on `from`, or detached when None), and a branch named
+    /// for the key was pushed from elsewhere: it is on that branch now. `from` stays where it was.
+    Switched { from: Option<String>, to: String },
+    /// Its branch has commits the pushed one lacks, and nothing pushed that it lacks: kept.
+    Ahead { branch: String, ahead: usize },
+    /// Strictly behind its branch as pushed, but with uncommitted changes: not moved.
+    BehindDirty { branch: String, behind: usize },
+    /// Both have commits the other lacks: not moved.
+    Diverged { branch: String, ahead: usize, behind: usize, dirty: bool },
+    /// On another branch (or detached, when None) with work of its own, or uncommitted changes,
+    /// while `pushed` was pushed for the key from elsewhere: not moved.
+    OtherBranch { branch: Option<String>, pushed: String, dirty: bool },
+}
+
+/// Bring a worktree that an earlier run on this box left (or one just made on a local branch it
+/// left) up to date with the remote, as fetched just now, when that is safe (COPL-295). `key` is
+/// whose branch it is: the task's, or the story's for a lane, never one for the other. Its own
+/// branch is compared with that branch as pushed (`origin/<branch>`); with none pushed under that
+/// name, a branch pushed for the key (another title, or a lane left detached) is looked for. None
+/// when there is nothing to say: up to date, or nothing pushed.
+pub async fn reconcile(clone: &Path, dir: &Path, key: &str, target: &str) -> Result<Option<Reconciled>> {
+    let current = current_branch(dir).await;
+    let dirty = !git(dir, &["status", "--porcelain", "--untracked-files=normal"]).await?.is_empty();
+    let has = |r: String| async move { git(clone, &["rev-parse", "--verify", "--quiet", &r]).await.is_ok() };
+
+    if let Some(branch) = &current
+        && has(format!("refs/remotes/origin/{branch}")).await
+    {
+        let pushed = format!("origin/{branch}");
+        let counts = git(dir, &["rev-list", "--left-right", "--count", &format!("HEAD...{pushed}")]).await?;
+        let (ahead, behind) = match counts.split_once(char::is_whitespace) {
+            Some((a, b)) => (a.trim().parse::<usize>()?, b.trim().parse::<usize>()?),
+            None => bail!("git rev-list --count said {counts:?}"),
+        };
+        let branch = branch.clone();
+        return Ok(match (ahead, behind) {
+            (0, 0) => None,
+            (_, 0) => Some(Reconciled::Ahead { branch, ahead }),
+            (0, _) if dirty => Some(Reconciled::BehindDirty { branch, behind }),
+            (0, _) => {
+                let from = git(dir, &["rev-parse", "HEAD"]).await?;
+                match git(dir, &["merge", "--quiet", "--ff-only", &pushed]).await {
+                    Ok(_) => Some(Reconciled::FastForwarded {
+                        branch,
+                        from,
+                        to: git(dir, &["rev-parse", "HEAD"]).await?,
+                    }),
+                    Err(e) => {
+                        tracing::warn!(task = %key, "fast-forwarding {branch}: {e:#}");
+                        Some(Reconciled::BehindDirty { branch, behind })
+                    }
+                }
+            }
+            _ => Some(Reconciled::Diverged { branch, ahead, behind, dirty }),
+        });
+    }
+
+    /* Its branch was never pushed under this name, or it is detached: is one pushed for the key? */
+    let Some(pushed) = pushed_branch(clone, key).await? else {
+        return Ok(None);
+    };
+    if current.as_deref() == Some(pushed.as_str()) {
+        return Ok(None);
+    }
+    let remote = format!("origin/{pushed}");
+    /* Its own work: commits on HEAD that neither the pushed branch nor the default branch has. */
+    let own: usize = git(dir, &["rev-list", "--count", "HEAD", "--not", &remote, target])
+        .await?
+        .parse()?;
+    let taken = has(format!("refs/heads/{pushed}")).await;
+    if dirty || own > 0 || taken {
+        return Ok(Some(Reconciled::OtherBranch {
+            branch: current,
+            pushed,
+            dirty,
+        }));
+    }
+    git(dir, &["switch", "--quiet", "--track", "-c", &pushed, &remote]).await?;
+    Ok(Some(Reconciled::Switched { from: current, to: pushed }))
+}
+
+/// A branch on origin named for the key (as `existing_branch` matches), whatever is local.
+async fn pushed_branch(clone: &Path, key: &str) -> Result<Option<String>> {
+    let prefix = key.to_lowercase();
+    let refs = git(clone, &["for-each-ref", "--format=%(refname:lstrip=3)", "refs/remotes/origin"]).await?;
+    Ok(refs
+        .lines()
+        .find(|n| *n != "HEAD" && (*n == prefix || n.starts_with(&format!("{prefix}-"))))
+        .map(str::to_string))
 }
 
 /// Where a repo's clone and a task's worktree live under the code directory.
@@ -192,33 +294,26 @@ pub async fn realize(code_dir: &Path, remote: &str, repo: &str, key: &str, title
     let (clone, dir) = paths(code_dir, repo, key)?;
     let target = sync(&clone, remote).await?;
 
-    if dir.join(".git").exists() {
+    /* A worktree from before, or the task's branch from before (the title may have changed since:
+       the key is what matters), brought up to date with what was pushed since where that is safe. */
+    let found = if dir.join(".git").exists() {
+        Some(false)
+    } else {
+        /* A stale entry for a worktree whose directory is gone would refuse the add. */
+        git(&clone, &["worktree", "prune"]).await?;
+        tokio::fs::create_dir_all(dir.parent().expect("a worktree path has a parent")).await?;
+        match existing_branch(&clone, key).await? {
+            Some(branch) => Some(add_on(&clone, &dir.to_string_lossy(), &branch).await?),
+            None => None,
+        }
+    };
+    if let Some(pushed) = found {
+        /* One just made from the remote alone is the pushed branch already. */
+        let reconciled = match pushed {
+            true => None,
+            false => reconcile(&clone, &dir, key, &target).await?,
+        };
         let branch = git(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
-        let base = git(&dir, &["merge-base", "HEAD", &target]).await?;
-        return Ok(Workspace {
-            repo: repo.into(),
-            key: key.into(),
-            dir,
-            clone,
-            branch,
-            base,
-            target,
-            fresh: false,
-            read_only: false,
-            pull_requests: true,
-            after: None,
-            handoff: None,
-            lane: false,
-        });
-    }
-    /* A stale entry for a worktree whose directory is gone would refuse the add. */
-    git(&clone, &["worktree", "prune"]).await?;
-    tokio::fs::create_dir_all(dir.parent().expect("a worktree path has a parent")).await?;
-    let path = dir.to_string_lossy().to_string();
-
-    /* The task's branch from before (the title may have changed since): the key is what matters. */
-    if let Some(branch) = existing_branch(&clone, key).await? {
-        let pushed = add_on(&clone, &path, &branch).await?;
         let base = git(&dir, &["merge-base", "HEAD", &target]).await?;
         return Ok(Workspace {
             repo: repo.into(),
@@ -234,8 +329,10 @@ pub async fn realize(code_dir: &Path, remote: &str, repo: &str, key: &str, title
             after: None,
             handoff: pushed.then(|| Handoff::pushed(key)),
             lane: false,
+            reconciled,
         });
     }
+    let path = dir.to_string_lossy().to_string();
 
     let branch = branch_name(key, title);
     let base = git(&clone, &["rev-parse", &target]).await?;
@@ -258,6 +355,7 @@ pub async fn realize(code_dir: &Path, remote: &str, repo: &str, key: &str, title
         after: None,
         handoff: None,
         lane: false,
+        reconciled: None,
     })
 }
 
@@ -277,17 +375,27 @@ pub async fn lane(code_dir: &Path, remote: &str, repo: &str, key: &str) -> Resul
     let target = sync(&clone, remote).await?;
     let fresh = !dir.join(".git").exists();
     let mut pushed = false;
+    /* A worktree new on a detached head has nothing to reconcile; one from before, or one on a
+       local branch from before, is brought up to date with what was pushed since (COPL-295). */
+    let mut kept = !fresh;
     if fresh {
         git(&clone, &["worktree", "prune"]).await?;
         tokio::fs::create_dir_all(dir.parent().expect("a worktree path has a parent")).await?;
         let path = dir.to_string_lossy().to_string();
         match existing_branch(&clone, key).await? {
-            Some(branch) => pushed = add_on(&clone, &path, &branch).await?,
+            Some(branch) => {
+                pushed = add_on(&clone, &path, &branch).await?;
+                kept = !pushed;
+            }
             None => {
                 git(&clone, &["worktree", "add", "--quiet", "--detach", &path, &target]).await?;
             }
         }
     }
+    let reconciled = match kept {
+        true => reconcile(&clone, &dir, key, &target).await?,
+        false => None,
+    };
     let branch = git(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
     let base = git(&dir, &["merge-base", "HEAD", &target]).await?;
     Ok(Workspace {
@@ -304,6 +412,7 @@ pub async fn lane(code_dir: &Path, remote: &str, repo: &str, key: &str) -> Resul
         after: None,
         handoff: pushed.then(|| Handoff::pushed(key)),
         lane: true,
+        reconciled,
     })
 }
 
@@ -331,7 +440,8 @@ async fn add_on(clone: &Path, path: &str, branch: &str) -> Result<bool> {
 /// already (a later run of it finds that), or `from` has none of this repo. Otherwise `from`'s
 /// worktree loses whatever it left uncommitted (its work is merged; its ignored build output
 /// stays), detaches at the default branch as fetched just now, as a lane's starts, and moves to
-/// `key`'s place. The local branch it was left on goes, as `remove` would take it.
+/// `key`'s place. The local branch it was left on goes, as `remove` would take it. None too when
+/// `key` has a branch of its own already, here or on the remote (COPL-295): `lane` goes on that.
 pub async fn lane_from(code_dir: &Path, remote: &str, repo: &str, key: &str, from: &str) -> Result<Option<Workspace>> {
     let (clone, dir) = paths(code_dir, repo, key)?;
     let (_, old) = paths(code_dir, repo, from)?;
@@ -339,6 +449,11 @@ pub async fn lane_from(code_dir: &Path, remote: &str, repo: &str, key: &str, fro
         return Ok(None);
     }
     let target = sync(&clone, remote).await?;
+    /* COPL-295: `key` has a branch already, so it was worked on before (elsewhere, or here before
+       its worktree went): `lane` carries on on that branch rather than from `from`'s worktree. */
+    if existing_branch(&clone, key).await?.is_some() {
+        return Ok(None);
+    }
     let was = git(&old, &["symbolic-ref", "--quiet", "--short", "HEAD"]).await.ok();
     let base = git(&clone, &["rev-parse", &target]).await?;
     /* All in the old place first: should one fail, nothing has moved, and `from`'s sweep takes it. */
@@ -367,6 +482,7 @@ pub async fn lane_from(code_dir: &Path, remote: &str, repo: &str, key: &str, fro
         after: Some(from.into()),
         lane: true,
         handoff: None,
+        reconciled: None,
     }))
 }
 
@@ -407,6 +523,7 @@ pub async fn view(code_dir: &Path, remote: &str, repo: &str, key: &str) -> Resul
         after: None,
         handoff: None,
         lane: false,
+        reconciled: None,
     })
 }
 
@@ -1040,6 +1157,185 @@ mod tests {
         let back = realize(&a, &remote, "o/r", "COPL-9", "Fix it").await.unwrap();
         assert_eq!(back.branch, "copl-9-fix-it");
         assert!(back.handoff.is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    async fn head(dir: &Path) -> String {
+        git(dir, &["rev-parse", "HEAD"]).await.unwrap()
+    }
+
+    async fn push(dir: &Path) {
+        git(dir, &["push", "--quiet", "origin", "HEAD"]).await.unwrap();
+    }
+
+    /// COPL-295: a task goes A → B → A between boxes through the remote. Back on A, a worktree
+    /// kept there is fast-forwarded when it is clean and only behind; one ahead keeps its
+    /// commits; one that diverged, or is behind with uncommitted or untracked changes, is left
+    /// exactly as it was and reported. Nothing is ever reset, discarded or pushed.
+    #[tokio::test]
+    async fn a_worktree_kept_on_a_box_is_reconciled_when_work_comes_back() {
+        let root = scratch("reconcile");
+        let remote = origin(&root).await;
+        let (a, b) = (root.join("box-a"), root.join("box-b"));
+
+        /* A starts the task and pushes; B picks it up, goes on and pushes. */
+        let on_a = realize(&a, &remote, "o/r", "COPL-9", "Fix it").await.unwrap();
+        assert_eq!(on_a.reconciled, None);
+        commit(&on_a.dir, &[("a.txt", "1")], "COPL-9: on a").await;
+        push(&on_a.dir).await;
+        let on_b = realize(&b, &remote, "o/r", "COPL-9", "Fix it").await.unwrap();
+        assert_eq!(on_b.reconciled, None, "a branch made from the remote alone is the pushed one");
+        commit(&on_b.dir, &[("b.txt", "1")], "COPL-9: on b").await;
+        push(&on_b.dir).await;
+        let b_head = head(&on_b.dir).await;
+
+        /* Back on A: clean and behind, so fast-forwarded to B's work. */
+        let a_head = head(&on_a.dir).await;
+        let back = realize(&a, &remote, "o/r", "COPL-9", "Fix it, renamed").await.unwrap();
+        assert_eq!(
+            back.reconciled,
+            Some(Reconciled::FastForwarded {
+                branch: "copl-9-fix-it".into(),
+                from: a_head,
+                to: b_head.clone()
+            })
+        );
+        assert_eq!(head(&back.dir).await, b_head);
+        assert!(back.dir.join("b.txt").exists());
+        assert_eq!(back.branch, "copl-9-fix-it");
+        /* Up to date now: nothing to say. */
+        assert_eq!(realize(&a, &remote, "o/r", "COPL-9", "Fix it").await.unwrap().reconciled, None);
+
+        /* A commits without pushing: ahead, kept. */
+        commit(&back.dir, &[("ahead.txt", "1")], "COPL-9: unpushed").await;
+        let ahead_head = head(&back.dir).await;
+        let ahead = realize(&a, &remote, "o/r", "COPL-9", "Fix it").await.unwrap();
+        assert_eq!(ahead.reconciled, Some(Reconciled::Ahead { branch: "copl-9-fix-it".into(), ahead: 1 }));
+        assert_eq!(head(&ahead.dir).await, ahead_head);
+
+        /* B pushes more meanwhile: diverged, nothing moved, the unpushed commit and an uncommitted edit kept. */
+        commit(&on_b.dir, &[("b2.txt", "1")], "COPL-9: more on b").await;
+        push(&on_b.dir).await;
+        std::fs::write(ahead.dir.join("a.txt"), "edited").unwrap();
+        let diverged = realize(&a, &remote, "o/r", "COPL-9", "Fix it").await.unwrap();
+        assert_eq!(
+            diverged.reconciled,
+            Some(Reconciled::Diverged {
+                branch: "copl-9-fix-it".into(),
+                ahead: 1,
+                behind: 1,
+                dirty: true
+            })
+        );
+        assert_eq!(head(&diverged.dir).await, ahead_head);
+        assert_eq!(std::fs::read_to_string(diverged.dir.join("a.txt")).unwrap(), "edited");
+        assert_ne!(
+            git(&diverged.dir, &["rev-parse", "origin/copl-9-fix-it"]).await.unwrap(),
+            ahead_head,
+            "nothing was pushed"
+        );
+
+        /* Another task: behind, with an untracked file, then with a tracked edit: never moved. */
+        let t = realize(&a, &remote, "o/r", "COPL-10", "Other").await.unwrap();
+        commit(&t.dir, &[("t.txt", "1")], "COPL-10: a").await;
+        push(&t.dir).await;
+        let tb = realize(&b, &remote, "o/r", "COPL-10", "Other").await.unwrap();
+        commit(&tb.dir, &[("t.txt", "2")], "COPL-10: b").await;
+        push(&tb.dir).await;
+        let t_head = head(&t.dir).await;
+        std::fs::write(t.dir.join("t.txt"), "local").unwrap();
+        let dirty = realize(&a, &remote, "o/r", "COPL-10", "Other").await.unwrap();
+        assert_eq!(dirty.reconciled, Some(Reconciled::BehindDirty { branch: "copl-10-other".into(), behind: 1 }));
+        assert_eq!(head(&dirty.dir).await, t_head);
+        assert_eq!(std::fs::read_to_string(dirty.dir.join("t.txt")).unwrap(), "local");
+        git(&dirty.dir, &["checkout", "--quiet", "--", "t.txt"]).await.unwrap();
+        std::fs::write(dirty.dir.join("scratch.txt"), "mine").unwrap();
+        let untracked = realize(&a, &remote, "o/r", "COPL-10", "Other").await.unwrap();
+        assert!(matches!(untracked.reconciled, Some(Reconciled::BehindDirty { .. })));
+        assert_eq!(head(&untracked.dir).await, t_head);
+        assert!(untracked.dir.join("scratch.txt").exists());
+
+        /* Its worktree gone, its local branch kept and behind: the new worktree is brought up to date. */
+        std::fs::remove_file(untracked.dir.join("scratch.txt")).unwrap();
+        git(&untracked.clone, &["worktree", "remove", "--force", &untracked.dir.to_string_lossy()])
+            .await
+            .unwrap();
+        let again = realize(&a, &remote, "o/r", "COPL-10", "Other").await.unwrap();
+        assert!(matches!(again.reconciled, Some(Reconciled::FastForwarded { .. })));
+        assert_eq!(head(&again.dir).await, head(&tb.dir).await);
+        assert!(again.handoff.is_none(), "a local branch is no pickup from the remote");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// COPL-295: the task's branch under another name. A worktree here on a branch never pushed,
+    /// with nothing of its own, moves to the branch pushed for the key from elsewhere (its title
+    /// changed in between); with work of its own it stays and is reported. A lane left detached
+    /// moves to its story's branch, never to one of its tasks'.
+    #[tokio::test]
+    async fn a_branch_pushed_under_another_name_is_taken_only_when_nothing_is_lost() {
+        let root = scratch("renamed");
+        let remote = origin(&root).await;
+        let (a, b) = (root.join("box-a"), root.join("box-b"));
+
+        /* A made the task's worktree and never pushed; B, with nothing on the remote, made its own under the new title. */
+        let old = realize(&a, &remote, "o/r", "COPL-11", "Old title").await.unwrap();
+        let new = realize(&b, &remote, "o/r", "COPL-11", "New title").await.unwrap();
+        commit(&new.dir, &[("n.txt", "1")], "COPL-11: b").await;
+        push(&new.dir).await;
+        let moved = realize(&a, &remote, "o/r", "COPL-11", "New title").await.unwrap();
+        assert_eq!(
+            moved.reconciled,
+            Some(Reconciled::Switched {
+                from: Some("copl-11-old-title".into()),
+                to: "copl-11-new-title".into()
+            })
+        );
+        assert_eq!(moved.branch, "copl-11-new-title");
+        assert_eq!(head(&moved.dir).await, head(&new.dir).await);
+        assert!(git(&old.clone, &["rev-parse", "--verify", "--quiet", "refs/heads/copl-11-old-title"]).await.is_ok());
+
+        /* The same with a commit of its own on the old branch: left where it is. */
+        let own = realize(&a, &remote, "o/r", "COPL-12", "Old").await.unwrap();
+        commit(&own.dir, &[("o.txt", "1")], "COPL-12: a").await;
+        let own_head = head(&own.dir).await;
+        let other = realize(&b, &remote, "o/r", "COPL-12", "New").await.unwrap();
+        commit(&other.dir, &[("x.txt", "1")], "COPL-12: b").await;
+        push(&other.dir).await;
+        let kept = realize(&a, &remote, "o/r", "COPL-12", "New").await.unwrap();
+        assert_eq!(
+            kept.reconciled,
+            Some(Reconciled::OtherBranch {
+                branch: Some("copl-12-old".into()),
+                pushed: "copl-12-new".into(),
+                dirty: false
+            })
+        );
+        assert_eq!(head(&kept.dir).await, own_head);
+
+        /* A lane left detached on A; B pushes the story's branch, and a task branch of its own. */
+        let lane_a = lane(&a, &remote, "o/r", "COPL-20").await.unwrap();
+        let lane_b = lane(&b, &remote, "o/r", "COPL-20").await.unwrap();
+        git(&lane_b.dir, &["switch", "--quiet", "-c", "copl-21-a-task", "origin/main"]).await.unwrap();
+        commit(&lane_b.dir, &[("task.txt", "1")], "COPL-21: wrong branch").await;
+        push(&lane_b.dir).await;
+        assert_eq!(lane(&a, &remote, "o/r", "COPL-20").await.unwrap().reconciled, None, "a task's branch is not its story's");
+        git(&lane_b.dir, &["switch", "--quiet", "-c", "copl-20-the-story", "origin/main"]).await.unwrap();
+        commit(&lane_b.dir, &[("s.txt", "1")], "COPL-21: on the story").await;
+        push(&lane_b.dir).await;
+        let story = lane(&a, &remote, "o/r", "COPL-20").await.unwrap();
+        assert_eq!(story.reconciled, Some(Reconciled::Switched { from: None, to: "copl-20-the-story".into() }));
+        assert_eq!(story.branch, "copl-20-the-story");
+        assert_eq!(story.dir, lane_a.dir);
+        assert_eq!(head(&story.dir).await, head(&lane_b.dir).await);
+
+        /* A story whose branch exists already doesn't take over the worktree of the one it waited on. */
+        git(&lane_b.dir, &["switch", "--quiet", "-c", "copl-30-next", "origin/main"]).await.unwrap();
+        push(&lane_b.dir).await;
+        assert!(lane_from(&a, &remote, "o/r", "COPL-30", "COPL-11").await.unwrap().is_none());
+        assert!(moved.dir.exists(), "COPL-11's worktree is where it was");
+        let next = lane(&a, &remote, "o/r", "COPL-30").await.unwrap();
+        assert_eq!(next.branch, "copl-30-next");
+        assert_eq!(next.handoff, Some(Handoff::pushed("COPL-30")));
         let _ = std::fs::remove_dir_all(&root);
     }
 

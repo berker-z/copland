@@ -104,7 +104,7 @@ import { deleteOwnToken, deleteToken, getTokens, postToken, SELF_REVOKE_PATH } f
 import { handleIntegration, isIntegrationPath } from "./integrations";
 import { getTaskDrift, postRevalidate } from "./drift";
 import { getBoardOverlap, getTaskOverlap, putTaskFiles } from "./routes/files";
-import { deleteMergeLock, getMergeLock, postMergeLock, tidyMergeLocks } from "./routes/mergeLock";
+import { deleteMergeLock, getMergeCheck, getMergeLock, postMergeLock, tidyMergeLocks } from "./routes/mergeLock";
 import { asAccess, bearerFrom, requireWriteScope, touchStatements } from "./tokens";
 import { getMarketExtras } from "./routes/markets";
 import { deleteNote, getNotes, patchNote, postNote } from "./routes/notes";
@@ -382,6 +382,8 @@ const api = new Router<Ctx>()
     deleteMergeLock(request, env, viewer, id, changes),
   )
   .on("GET", "/api/tasks/:id/merge-lock", ({ env, viewer }, { id }) => getMergeLock(env, viewer, id))
+  /* The pre-merge check (COPL-297): may the calling run merge now. */
+  .on("GET", "/api/tasks/:id/merge-check", ({ request, env, viewer }, { id }) => getMergeCheck(request, env, viewer, id))
 
   .on("POST", "/api/boards/:id/stages", ({ request, env, viewer, changes }, { id }) =>
     postStage(request, env, viewer, id, changes),

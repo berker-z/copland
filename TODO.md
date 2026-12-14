@@ -46,6 +46,21 @@ board doc "orchestration hardening, later".
       failed or interrupted run's task is retried while ready, after a
       doubling wait (1 to 30 minutes); the ready list pages (`after`), up to
       four pages a poll. Reproduced first in the daemon's tests.
+- [x] Work coming back to a box reconciles its kept worktree (COPL-295):
+      clean and only behind its branch as pushed, it is fast-forwarded;
+      ahead is kept; diverged or dirty is left as it was and the prompt says
+      how to bring them together, never by reset or force-push. Tested on
+      real temporary remotes with two boxes.
+- [x] The merge queue's writes say the state they are for (COPL-296): a
+      tidy never deletes a hold taken since its read, a turn comes only to
+      the task still first, a take never jumps a task that joined meanwhile,
+      and a run's end lets go only of its own run's holds.
+      `checks/mergeRaces.check.ts` interleaves each.
+- [x] A pre-merge check (COPL-297): `merge_lock { action: check, main }`
+      (`GET /api/tasks/:id/merge-check`) verifies the run still holds the
+      task and a valid hold, that review_first is off, and that GitHub's
+      main is where the run checked it. The guide has it as the last step
+      before the merge. Advisory: nothing stops a merge made without it.
 
 ### Which box runs each agent (COPL-262)
 

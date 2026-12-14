@@ -74,12 +74,6 @@ export function mergeLine(rows: readonly MergeTurnRow[], now: number): MergeLine
   return { holder, queue, dropped };
 }
 
-/** Whether `taskId` may take the lock now: nobody holds it, and nobody is ahead of it in line. */
-export function mayTake(line: MergeLine, taskId: string): boolean {
-  if (line.holder) return line.holder.taskId === taskId;
-  return line.queue.length === 0 || line.queue[0].taskId === taskId;
-}
-
 /** The task whose turn has just come and hasn't been told yet: first in line with the lock free. */
 export function turnDue(line: MergeLine): MergeTurnRow | null {
   if (line.holder || line.queue.length === 0) return null;
@@ -103,6 +97,32 @@ export interface MergeLock {
   repo: string;
   holder: MergePlace | null;
   queue: MergePlace[];
+}
+
+/** One check of a pre-merge check: true passed, false failed, null not checked (and why, in `says`). */
+export interface MergeCheckItem {
+  /** claim: the calling run holds a live claim on the task. lock: it holds the repo's lock for it, validly. review_first: no person has to merge it. main: the default branch is still at the commit the run checked against. */
+  name: "claim" | "lock" | "review_first" | "main";
+  ok: boolean | null;
+  says: string;
+}
+
+/**
+ * What the pre-merge check answered (GET /api/tasks/:id/merge-check, COPL-297):
+ * whether the calling run may merge now, by Copland's records read at the
+ * call and, for main, GitHub's. ok is true only when claim, lock and
+ * review_first passed and main didn't fail. It is a check, not a fence: the
+ * lock is cooperative, and nothing stops a merge made without asking.
+ */
+export interface MergeCheck {
+  ok: boolean;
+  repo: string;
+  task: string;
+  checks: MergeCheckItem[];
+  /** The hold that passed: when it was taken, and when the ceiling ends it. */
+  hold?: { since: string; until: string };
+  /** What the check is and isn't: the same words every time. */
+  advisory: string;
 }
 
 /** What taking the lock answered (POST /api/tasks/:id/merge-lock). */

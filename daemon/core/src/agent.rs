@@ -2045,12 +2045,14 @@ impl RunCtx {
         /* A lane (COPL-245), or a lone coding task (COPL-230: one queued for its merge turn hands off):
         where its task stood, to tell a handoff from an ending; after one, the next session carries on
         from the task's own handoff. So does one whose worktree was made here just now from its
-        pushed branch (COPL-266): it ran on another box, which handed off when it went off. */
+        pushed branch (COPL-266): it ran on another box, which handed off when it went off. And so
+        does one kept here whose branch had moved on, or parted, from the pushed one (COPL-295):
+        it came back from another box. */
         let mut story_before = None;
         if let Some(ws) = workspace.as_mut().filter(|ws| !ws.read_only && brief == Brief::Work) {
             let now = self.story_now(&wake.task_id).await;
             let pushed = ws.handoff.as_ref().is_some_and(|h| h.pushed);
-            if lanes.continuing || pushed {
+            if lanes.continuing || pushed || ws.reconciled.is_some() {
                 ws.handoff = Some(chain::Handoff {
                     from: key.clone(),
                     text: now.as_ref().and_then(|n| n.note.as_ref()).map(|c| c.text.clone()),
