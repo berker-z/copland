@@ -18,13 +18,19 @@
    queued keeps the place. Whoever's turn comes hears it as a board change on
    that task, which wakes its daemon.
 
+   Every write is conditional on the stored state at the write (COPL-296):
+   a tidy deletes a place only while the rules still drop it, a turn comes
+   only to a task still first with the lock free, a take holds only when no
+   live place is ahead of its own, and a run's end lets go only of holds
+   still that run's. A stale read changes nothing it shouldn't.
+
    Reading it needs only the viewer role: the locks of the task's board's
    repos that anyone holds or waits for. A repo on two boards has one lock,
    and a place on a board the caller isn't on reads as ELSEWHERE, with no
    task or handle.
    ========================================================================== */
 
-import { mayTake, mergeLine, turnDue, type MergeLine, type MergeLock, type MergePlace, type MergeTake, type MergeTurnRow } from "@/domain/mergeLock";
+import { MERGE_LOCK_MAX_MS, MERGE_TURN_MS, mergeLine, turnDue, type MergeLine, type MergeLock, type MergePlace, type MergeTake, type MergeTurnRow } from "@/domain/mergeLock";
 import { INTERACTIVE_LEASE_MS, RUN_LEASE_MS } from "@/domain/runs";
 import type { Viewer } from "@/domain/types";
 import type { Env } from "../env";
@@ -115,25 +121,80 @@ async function seenBoards(db: D1Database, viewer: Viewer, line: MergeLine): Prom
   return new Set(results.map((r) => r.board_id));
 }
 
+/* ----------------------------------------------------------------------------
+   The rules again, in SQL, for the writes (COPL-296). A line is read, then
+   written, and other requests write in between: a run renews or takes the
+   hold, a new run of the same task takes it over, another task joins or
+   takes the lock. So every write here says, in its own WHERE, the state it
+   is for, read at the write: a delete removes only a place that is still
+   dropped by the rules, a turn comes only to a task still first with the
+   lock free, and a take holds only when no live place is ahead of it. A
+   write whose state has gone changes nothing, and the next tidy (the next
+   call, or the cron) sees the line as it is.
+
+   Every statement binds the cutoffs first (`cutoffs`), as ?1 to ?4, then the
+   repo as ?5 and the task as ?6.
+   ------------------------------------------------------------------------- */
+
+/** ?1 held since before this: past the ceiling. ?2/?3 a supervised/interactive run seen before this: not live. ?4 a turn since before this: not taken in time. */
+const cutoffs = (now: number) => [
+  new Date(now - MERGE_LOCK_MAX_MS).toISOString(),
+  new Date(now - RUN_LEASE_MS).toISOString(),
+  new Date(now - INTERACTIVE_LEASE_MS).toISOString(),
+  new Date(now - MERGE_TURN_MS).toISOString(),
+];
+
+/** Place `m`'s task no longer wants it: closed, deleted, or no longer assigned to whoever queued it. */
+const GONE = (m: string) =>
+  `(EXISTS (SELECT 1 FROM tasks gt WHERE gt.id = ${m}.task_id AND (gt.deleted_at IS NOT NULL OR gt.completed_at IS NOT NULL))
+    OR NOT EXISTS (SELECT 1 FROM task_assignees ga WHERE ga.task_id = ${m}.task_id AND ga.user_id = ${m}.user_id))`;
+
+/** Place `m` holds the lock, validly: within the ceiling, through a live run, its task still wanting it. */
+const HOLDS = (m: string) =>
+  `(${m}.held_since IS NOT NULL AND ${m}.held_since >= ?1
+    AND EXISTS (SELECT 1 FROM runs hr WHERE hr.id = ${m}.run_id AND hr.status = 'running'
+                  AND hr.last_seen_at > CASE hr.kind WHEN 'interactive' THEN ?3 ELSE ?2 END)
+    AND NOT ${GONE(m)})`;
+
+/** Place `m` waits, validly: not holding, its turn not come and gone, its task still wanting it. */
+const WAITS = (m: string) => `(${m}.held_since IS NULL AND (${m}.turn_since IS NULL OR ${m}.turn_since >= ?4) AND NOT ${GONE(m)})`;
+
+/** Place `w` is ahead of place `m` in line: queued earlier, or at the same moment with a lower task id. */
+const AHEAD = (w: string, m: string) => `(${w}.queued_at < ${m}.queued_at OR (${w}.queued_at = ${m}.queued_at AND ${w}.task_id < ${m}.task_id))`;
+
+/** Delete the place of ?6 on ?5 only while the rules still drop it: never a hold or a place taken since. */
+const DROP = `DELETE FROM merge_turns
+  WHERE repo = ?5 AND task_id = ?6 AND NOT ${HOLDS("merge_turns")} AND NOT ${WAITS("merge_turns")}`;
+
+/** ?6's turn comes at ?7, only while it still waits untold, nobody holds, and no live place is ahead of it. */
+const TURN = `UPDATE merge_turns SET turn_since = ?7
+  WHERE repo = ?5 AND task_id = ?6 AND turn_since IS NULL AND ${WAITS("merge_turns")}
+    AND NOT EXISTS (SELECT 1 FROM merge_turns w WHERE w.repo = ?5 AND w.task_id <> ?6
+                      AND (${HOLDS("w")} OR (${WAITS("w")} AND ${AHEAD("w", "merge_turns")})))`;
+
 /**
  * A repo's line, tidied: the dropped places deleted, and the first in line
- * told its turn has come when the lock is free. Returns the line and the
- * tasks whose state changed, for the board changes.
+ * told its turn has come when the lock is free. Returns the line as read and
+ * the tasks whose state the writes changed, for the board changes.
  */
 async function tidy(db: D1Database, repo: string): Promise<{ line: MergeLine; touched: Turn[] }> {
   const turns = await turnsOf(db, repo);
-  const line = mergeLine(turns, Date.now());
-  const touched = turns.filter((t) => line.dropped.includes(t.taskId));
-  const statements = line.dropped.map((id) => db.prepare(`DELETE FROM merge_turns WHERE repo = ?1 AND task_id = ?2`).bind(repo, id));
+  const now = Date.now();
+  const line = mergeLine(turns, now);
+  const at = cutoffs(now);
+  const candidates = turns.filter((t) => line.dropped.includes(t.taskId));
+  const statements = candidates.map((t) => db.prepare(DROP).bind(...at, repo, t.taskId));
   const due = turnDue(line);
   if (due) {
-    const now = nowIso();
-    statements.push(db.prepare(`UPDATE merge_turns SET turn_since = ?3 WHERE repo = ?1 AND task_id = ?2`).bind(repo, due.taskId, now));
-    due.turnSince = now;
-    touched.push(due as Turn);
+    const since = new Date(now).toISOString();
+    statements.push(db.prepare(TURN).bind(...at, repo, due.taskId, since));
+    due.turnSince = since;
+    candidates.push(due as Turn);
   }
-  if (statements.length) await db.batch(statements);
-  return { line, touched };
+  if (!statements.length) return { line, touched: [] };
+  const done = await db.batch(statements);
+  /* Only what a write changed is news: a place taken since its read stays, and says nothing. */
+  return { line, touched: candidates.filter((_, i) => (done[i]?.meta.changes ?? 0) > 0) };
 }
 
 /** Each touched task's board hears that the task changed, so its tab and its daemon look again. */
@@ -185,32 +246,45 @@ export async function postMergeLock(request: Request, env: Env, viewer: Viewer, 
   const runId = await claimingRun(db, viewer, task.id, task.key);
 
   const { line, touched } = await tidy(db, repo);
+  const at = cutoffs(Date.now());
   const now = nowIso();
   const mine = line.holder?.taskId === task.id ? line.holder : line.queue.find((t) => t.taskId === task.id);
-  let held = false;
-  if (mayTake(line, task.id)) {
-    /* Its turn, or nobody in the way: it holds the lock, through this run. The unique holder index
-       refuses a second holder, should two runs race for a free lock. */
-    const took = await db
-      .prepare(
-        `INSERT INTO merge_turns (repo, task_id, user_id, run_id, queued_at, held_since)
-         SELECT ?1, ?2, ?3, ?4, ?5, ?5
-          WHERE NOT EXISTS (SELECT 1 FROM merge_turns WHERE repo = ?1 AND held_since IS NOT NULL AND task_id <> ?2)
-         ON CONFLICT (repo, task_id) DO UPDATE SET run_id = excluded.run_id, user_id = excluded.user_id,
-           held_since = coalesce(merge_turns.held_since, excluded.held_since), turn_since = NULL`,
-      )
-      .bind(repo, task.id, viewer.user.id, runId, now)
-      .run()
-      .catch(() => null);
-    held = (took?.meta.changes ?? 0) > 0;
-  }
-  if (!held && !mine) {
+  /* It holds the lock, through this run, when nobody holds it and no live place is ahead of its own
+     (COPL-296: read at the write, not from the line above, so a task that joined or took the lock
+     meanwhile is never jumped), or when it holds it already: a new run of the same task takes the
+     hold over, as it took the claim, and the hold's ceiling still counts from when it was taken. A
+     place of its own that the rules drop (a hold past the ceiling or of a dead run, a turn not
+     taken) counts as joining now: a fresh hold when nobody live waits, else the back of the line
+     below. The unique holder index still refuses a second holder. */
+  const MINE = `coalesce((SELECT q.queued_at FROM merge_turns q WHERE q.repo = ?5 AND q.task_id = ?6 AND (${HOLDS("q")} OR ${WAITS("q")})), ?7)`;
+  const took = await db
+    .prepare(
+      `INSERT INTO merge_turns (repo, task_id, user_id, run_id, queued_at, held_since)
+       SELECT ?5, ?6, ?8, ?9, ?7, ?7
+        WHERE NOT EXISTS (
+          SELECT 1 FROM merge_turns w
+           WHERE w.repo = ?5 AND w.task_id <> ?6
+             AND (w.held_since IS NOT NULL OR (${WAITS("w")} AND (w.queued_at < ${MINE} OR (w.queued_at = ${MINE} AND w.task_id < ?6)))))
+       ON CONFLICT (repo, task_id) DO UPDATE SET run_id = excluded.run_id, user_id = excluded.user_id,
+         held_since = CASE WHEN ${HOLDS("merge_turns")} THEN merge_turns.held_since ELSE excluded.held_since END,
+         queued_at = CASE WHEN ${HOLDS("merge_turns")} OR ${WAITS("merge_turns")} THEN merge_turns.queued_at ELSE excluded.queued_at END,
+         turn_since = NULL`,
+    )
+    .bind(...at, repo, task.id, now, viewer.user.id, runId)
+    .run()
+    .catch(() => null);
+  const held = (took?.meta.changes ?? 0) > 0;
+  if (!held) {
+    /* Queued: its place kept when it has a live one, or a new one at the back, which also replaces a
+       place of its own the rules drop, so a stale place never stands in for a live one. */
     await db
       .prepare(
-        `INSERT INTO merge_turns (repo, task_id, user_id, queued_at) VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT (repo, task_id) DO NOTHING`,
+        `INSERT INTO merge_turns (repo, task_id, user_id, queued_at) VALUES (?5, ?6, ?8, ?7)
+         ON CONFLICT (repo, task_id) DO UPDATE SET user_id = excluded.user_id, run_id = NULL, queued_at = excluded.queued_at,
+           held_since = NULL, turn_since = NULL
+          WHERE NOT ${HOLDS("merge_turns")} AND NOT ${WAITS("merge_turns")}`,
       )
-      .bind(repo, task.id, viewer.user.id, now)
+      .bind(...at, repo, task.id, now, viewer.user.id)
       .run();
   }
   const after = await tidy(db, repo);
@@ -285,12 +359,16 @@ export async function tidyMergeLocks(db: D1Database, changes: Changes): Promise<
  * goes, and the next in line on each repo hears its turn has come.
  */
 export async function releaseRunLocks(db: D1Database, changes: Changes, runId: string): Promise<void> {
+  /* One statement, by the run (COPL-296): a hold a new run of the same task took over meanwhile is
+     that run's, and stays. */
   const { results } = await db
-    .prepare(`SELECT m.repo, m.task_id, t.board_id FROM merge_turns m JOIN tasks t ON t.id = m.task_id WHERE m.run_id = ?1 AND m.held_since IS NOT NULL`)
+    .prepare(
+      `DELETE FROM merge_turns WHERE run_id = ?1 AND held_since IS NOT NULL
+       RETURNING repo, task_id, (SELECT board_id FROM tasks t WHERE t.id = merge_turns.task_id) AS board_id`,
+    )
     .bind(runId)
     .all<{ repo: string; task_id: string; board_id: string }>();
   if (!results.length) return;
-  await db.batch(results.map((r) => db.prepare(`DELETE FROM merge_turns WHERE repo = ?1 AND task_id = ?2`).bind(r.repo, r.task_id)));
   const touched: Turn[] = results.map((r) => ({ taskId: r.task_id, boardId: r.board_id }) as Turn);
   for (const repo of new Set(results.map((r) => r.repo))) touched.push(...(await tidy(db, repo)).touched);
   await announce(db, changes, touched);

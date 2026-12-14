@@ -74,12 +74,6 @@ export function mergeLine(rows: readonly MergeTurnRow[], now: number): MergeLine
   return { holder, queue, dropped };
 }
 
-/** Whether `taskId` may take the lock now: nobody holds it, and nobody is ahead of it in line. */
-export function mayTake(line: MergeLine, taskId: string): boolean {
-  if (line.holder) return line.holder.taskId === taskId;
-  return line.queue.length === 0 || line.queue[0].taskId === taskId;
-}
-
 /** The task whose turn has just come and hasn't been told yet: first in line with the lock free. */
 export function turnDue(line: MergeLine): MergeTurnRow | null {
   if (line.holder || line.queue.length === 0) return null;

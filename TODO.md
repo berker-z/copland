@@ -51,6 +51,11 @@ board doc "orchestration hardening, later".
       ahead is kept; diverged or dirty is left as it was and the prompt says
       how to bring them together, never by reset or force-push. Tested on
       real temporary remotes with two boxes.
+- [x] The merge queue's writes say the state they are for (COPL-296): a
+      tidy never deletes a hold taken since its read, a turn comes only to
+      the task still first, a take never jumps a task that joined meanwhile,
+      and a run's end lets go only of its own run's holds.
+      `checks/mergeRaces.check.ts` interleaves each.
 
 ### Which box runs each agent (COPL-262)
 
