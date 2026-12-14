@@ -7,6 +7,8 @@ interface CheckboxProps {
   label?: React.ReactNode;
   size?: number;
   className?: string;
+  /** Shown as it is and can't be changed. */
+  disabled?: boolean;
   "aria-label"?: string;
 }
 
@@ -17,13 +19,15 @@ export const Checkbox: React.FC<CheckboxProps> = ({
   label,
   size = 18,
   className = "",
+  disabled = false,
   "aria-label": ariaLabel,
 }) => {
   return (
     <button
       type="button"
       onClick={() => onChange(!checked)}
-      className={`inline-flex items-center gap-2 text-muted transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-accent ${className}`}
+      disabled={disabled}
+      className={`inline-flex items-center gap-2 text-muted transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-accent disabled:cursor-default ${className}`}
       aria-label={ariaLabel}
     >
       {checked ? (

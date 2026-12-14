@@ -10,8 +10,15 @@
    written out so the browser needs nothing of pi-durable's.
    ========================================================================== */
 
-/** The MCP tools Desk's model is offered (mcp.ts): reading, commenting, moving and assigning, messaging. */
+/**
+ * The MCP tools Desk's model is offered (mcp.ts): reading, commenting,
+ * moving and assigning, messaging, and its owner's calendar, read only
+ * (COPL-257: Desk always has calendar:read, DESK_GRANTS in types.ts). It
+ * reads events when asked about them, a span the model picks, never as
+ * standing context in every prompt.
+ */
 export const DESK_TOOLS = [
+  "list_events",
   "list_boards",
   "get_board",
   "list_tasks",
@@ -374,7 +381,13 @@ export function actionWhat(tool: string, args: Record<string, unknown> = {}): st
     update_task: "updated",
     send_message: "messaged",
     inbox: "checked its inbox",
+    list_events: "read your calendar",
   };
+  if (tool === "list_events") {
+    const from = typeof args.from === "string" ? args.from : "today";
+    const days = typeof args.days === "number" && args.days > 1 ? `, ${args.days} days` : "";
+    return `${verb.list_events} ${from}${days}`;
+  }
   return [verb[tool] ?? tool.replace(/_/g, " "), ...bits.map(String)].join(" ");
 }
 

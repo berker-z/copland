@@ -9,7 +9,7 @@
    agent, and its tokens stop resolving at once.
    ========================================================================== */
 
-import { AGENT_GRANTS, type AgentGrant, type Viewer } from "@/domain/types";
+import { AGENT_GRANTS, effectiveGrants, type AgentGrant, type Viewer } from "@/domain/types";
 import { badRequest, conflict } from "../http";
 import { agentEmail, findUserById, rowToUser, type UserRow } from "./users";
 
@@ -18,9 +18,9 @@ export async function agentContext(db: D1Database, agent: UserRow): Promise<NonN
   if (agent.kind !== "agent" || !agent.owner_id) return null;
   const [row, owner, grants] = await Promise.all([
     db
-      .prepare(`SELECT paused_at, work_from, description FROM agents WHERE user_id = ?1`)
+      .prepare(`SELECT paused_at, work_from, description, desk FROM agents WHERE user_id = ?1`)
       .bind(agent.id)
-      .first<{ paused_at: string | null; work_from: "owner" | "members"; description: string }>(),
+      .first<{ paused_at: string | null; work_from: "owner" | "members"; description: string; desk: number }>(),
     findUserById(db, agent.owner_id),
     db.prepare(`SELECT name FROM agent_grants WHERE agent_id = ?1`).bind(agent.id).all<{ name: string }>(),
   ]);
@@ -29,7 +29,10 @@ export async function agentContext(db: D1Database, agent: UserRow): Promise<NonN
     owner: rowToUser(owner),
     workFrom: row.work_from,
     description: row.description,
-    grants: grants.results.map((g) => g.name).filter((n): n is AgentGrant => (AGENT_GRANTS as readonly string[]).includes(n)),
+    grants: effectiveGrants(
+      grants.results.map((g) => g.name).filter((n): n is AgentGrant => (AGENT_GRANTS as readonly string[]).includes(n)),
+      row.desk === 1,
+    ),
   };
 }
 

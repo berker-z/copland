@@ -27,6 +27,16 @@ export interface User {
 export const AGENT_GRANTS = ["calendar:read", "notes:read", "notes:write"] as const;
 export type AgentGrant = (typeof AGENT_GRANTS)[number];
 
+/**
+ * What Desk's agent always has, ticked or not (COPL-257): its owner wants
+ * Desk to answer "what's on today" without a settings trip. Read only.
+ */
+export const DESK_GRANTS: readonly AgentGrant[] = ["calendar:read"];
+
+/** An agent's grants as they act: its own, plus Desk's for Desk. */
+export const effectiveGrants = (grants: readonly AgentGrant[], desk: boolean): AgentGrant[] =>
+  desk ? [...new Set([...grants, ...DESK_GRANTS])] : [...grants];
+
 /** Who is making a request, as the Worker resolved it. */
 export interface Viewer {
   user: User;
@@ -561,6 +571,9 @@ export interface Agent {
   description: string;
   workFrom: "owner" | "members";
   pausedAt: string | null;
+  /** The agent the Desk chat acts as. */
+  desk: boolean;
+  /** What of yours it reaches: what you ticked, plus DESK_GRANTS for Desk. */
   grants: AgentGrant[];
   /** The boards it is on, at the role it was given (it acts at most at yours). */
   boards: { boardId: string; role: BoardRole }[];
