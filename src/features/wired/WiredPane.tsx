@@ -217,9 +217,27 @@ function Scene({ data, onOpen, instead }: { data: Wired; onOpen: (t: InboxTarget
   /* Each line's forms, longest first: the timer drops first, then the agent, then the mark. */
   const doingText = fitted(
     data.doing.slice(0, shown(data.doing.length, LINES)).map((t) => {
-      const agent: Part = [handle(t.agentId), t.live ? "text-yellow" : undefined];
+      const agent: Part = [handle(t.agentId), t.live ? (t.stuck ? "text-red" : "text-yellow") : undefined];
       const full: Part[] = t.live ? [[t.key], agent, [elapsed(t.since, now), "text-muted"]] : [[t.key], agent];
-      return [full, [[t.key], agent], [[t.key]]];
+      if (!t.live) return [full, full, full, [[t.key], agent], [[t.key]]];
+      /* Its now (COPL-280): the box, the current step and how long ago, the cost so far; dropped first when it doesn't fit. */
+      const dot: Part = ["·", "text-faint"];
+      const step: Part[] = t.step
+        ? [dot, [stepLine(t.step), t.stuck ? "text-red" : "text-muted"], [`${elapsed(t.step.at, now)} ago`, "text-faint"]]
+        : t.stuck
+          ? [dot, ["no step yet", "text-red"]]
+          : [];
+      const spent = t.costUsd !== null ? dollars(t.costUsd) : t.tokens !== null ? `${tokenCount(t.tokens)} tokens` : null;
+      const wide: Part[] = [
+        [t.key],
+        agent,
+        ...(t.host ? [dot, [t.host, "text-faint"] as Part] : []),
+        dot,
+        [elapsed(t.since, now), "text-muted"],
+        ...step,
+        ...(spent ? [dot, [spent, "text-faint"] as Part] : []),
+      ];
+      return [wide, [[t.key], agent, [elapsed(t.since, now), "text-muted"], ...step], full, [[t.key], agent], [[t.key]]];
     }),
     room.doing,
   );

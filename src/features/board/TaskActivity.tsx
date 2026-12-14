@@ -12,7 +12,7 @@
 
 import { useState } from "react";
 import { Avatar } from "@/ui/Avatar";
-import { stepLine, usageLine } from "@/domain/runs";
+import { STEPS_KEPT, stepLine, usageLine } from "@/domain/runs";
 import type { BoardDetail, Comment, Task, TaskEvent, TaskRun } from "@/domain/types";
 import { useCommentEdits, useComments, useTaskEvents } from "@/lib/boardEdits";
 import { useMe, useTaskRun } from "@/lib/queries";
@@ -274,6 +274,14 @@ function ClaimNote({ detail, task }: { detail: BoardDetail; task: Task }) {
   );
 }
 
+/** "8s", "6m", "1h05": how long since, for a run and its steps. */
+function ago(iso: string): string {
+  const s = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}`;
+}
+
 /**
  * The run's steps, newest first (COPL-278): what it is doing now and just
  * did, one line each, with what it has cost so far, and a word when it
@@ -285,7 +293,8 @@ function RunSteps({ run }: { run: NonNullable<TaskRun["run"]> }) {
     <div className="mt-1 pl-3 border-l border-divider">
       <p className="text-faint">
         run {run.short}
-        {run.host ? ` on ${run.host}` : ""} · since {when(run.startedAt)}
+        {run.host ? ` on ${run.host}` : ""} · {ago(run.startedAt)} · {steps.length}
+        {steps.length === STEPS_KEPT ? "+" : ""} step{steps.length === 1 ? "" : "s"}
         {run.liveUsage ? ` · ${usageLine(run.liveUsage)}` : ""}
         {run.stuck && <span className="text-red"> · possibly stuck</span>}
       </p>
@@ -294,7 +303,9 @@ function RunSteps({ run }: { run: NonNullable<TaskRun["run"]> }) {
         {steps.map((s, i) => (
           <li key={`${s.at}-${i}`} className={`flex gap-2 ${i === 0 ? "text-ink" : ""}`}>
             <span className="min-w-0 truncate">{stepLine(s)}</span>
-            <span className="text-faint shrink-0">{when(s.at)}</span>
+            <span className="text-faint shrink-0" title={new Date(s.at).toLocaleString("en-GB")}>
+              {ago(s.at)} ago
+            </span>
           </li>
         ))}
       </ol>

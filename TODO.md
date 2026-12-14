@@ -61,6 +61,9 @@ of it is in, the daemon runs as an always-on service on every machine.
       step, and each step goes to Copland with the tokens so far. The box
       and the tray put the current step on the agent's line, and
       `copland-daemon tail <task or run>` follows a run's log.
+- [x] /wired's doing lines carry each live run's now when they fit (COPL-280:
+      box, elapsed, step and how long ago, cost), and the task modal's run
+      section its elapsed time and step count.
 - [ ] Existing `daemon.toml` files keep `--output-format json` until set up
       again or edited, and show no steps till then. Claude Code says no cost
       until a run ends, so /wired shows its tokens so far instead.

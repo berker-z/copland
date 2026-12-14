@@ -305,9 +305,9 @@ The daemon's window keeps a copy of the table in `daemon/box/src/theme.rs`; add 
   (the heartbeat hook), "...when it next reads the task." for any other.
   Nothing for a lapsed claim or a closed task. For the run's owner it is
   followed by the run's steps (COPL-278), indented behind a
-  `border-divider` rule: a `text-faint` head ("run 8f31 on wired · since
-  … · $0.84 · …", then "· possibly stuck" in `text-red`), and one line per
-  step, newest first, the newest in `text-ink`, each with its time in
+  `border-divider` rule: a `text-faint` head ("run 8f31 on wired · 12m · 14 steps
+  · $0.84 · …", then "· possibly stuck" in `text-red`), and one line per
+  step, newest first, the newest in `text-ink`, each with how long ago in
   `text-faint`.
 - The /wired status strip's now-line for a running agent (COPL-278): its
   name, a `text-yellow` ● (`text-red` when it looks stuck), the task, the
@@ -325,7 +325,10 @@ The daemon's window keeps a copy of the table in `daemon/box/src/theme.rs`; add 
   arms to done) and every list hangs under its pole on one row: todo
   centred, doing flush right with its pole, blocked centred, done flush
   left. Each list has a width from the scale and shows the longest line
-  form all its lines fit: doing drops its timer, then its agent; blocked
+  form all its lines fit: a live doing line is at its longest its now
+  (COPL-280: "COPL-276 dev · wired · 6m00 · edit setup.rs · 8s ago · $0.90",
+  the agent and the step in `text-red` when it looks stuck), then drops
+  the box and the cost, then the step, then its timer, then its agent; blocked
   its agent, then the ▲; done its ✓. Colours are the role variables, read with `getComputedStyle` and
   re-read when `<html>` changes theme; nothing is hard-coded. Wires are
   `muted` mixed into `surface`, tinted 30% toward the hue of where they
