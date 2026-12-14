@@ -196,7 +196,9 @@ t(
       (part, i, all) => handoffs.includes(part) && (i === 0 || handoffs.indexOf(all[i - 1]) < handoffs.indexOf(part)),
     ) &&
     handoffs.includes("Every lane run writes one before it ends, finished or not") &&
-    handoffs.includes("half its context or 90 minutes") &&
+    /hands off mid-lane only when it has to: its box was turned off[^.]*queued for the merge lock/.test(handoffs) &&
+    handoffs.includes("Never hand off for the size of your context or the time you have spent") &&
+    !/half its context|90 minutes/.test(handoffs) &&
     handoffs.includes("finish_run { status: completed, handoff: true }") &&
     handoffs.includes("no failure and costs no strike") &&
     /never by guesses/.test(handoffs) &&
