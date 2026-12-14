@@ -21,7 +21,9 @@
    A run's claim on a task (routes/runs.ts) does not survive the task
    closing, being deleted, moving to a blocked stage, or the claimer coming
    off its assignees: every write here ends with releaseClaimsStatement
-   for the board.
+   for the board. A new parent or level is refused (409 `lane`) when it
+   would leave a story and one of its tasks held by two runs (COPL-289,
+   laneGuardStatement in the same batch).
 
    A write that closes or deletes a task (or a parent following it) tells
    the assignees of the tasks it leaves with nothing open to wait on
@@ -52,7 +54,7 @@ import {
 } from "@/domain/types";
 import { personOf, requireBoard, requirePerson } from "../access";
 import type { Env } from "../env";
-import { badRequest, forbidden, HttpError, json, notFound, nowIso, readJson } from "../http";
+import { badRequest, conflict, forbidden, HttpError, json, notFound, nowIso, readJson } from "../http";
 import type { Changes } from "../live";
 import { agentsAmong } from "../repo/agents";
 import {
@@ -63,7 +65,7 @@ import {
   type NewInboxItem,
 } from "../repo/inbox";
 import { boardAudience, bumpStatement, taskChange, versionOf } from "../repo/boards";
-import { releaseClaimsStatement } from "../repo/runs";
+import { laneGuardStatement, releaseClaimsStatement } from "../repo/runs";
 import { bottomRank, eventStatement, findTask, listStages, progressFor } from "../repo/tasks";
 
 /* ------------------------------------------------------------ parsing ---- */
@@ -619,16 +621,30 @@ export async function patchTask(
 
   sets.push(`updated_at = ?${values.length + 2}`);
   values.push(nowIso());
-  const done = await db.batch([
-    bumpStatement(db, board.id),
-    db.prepare(`UPDATE tasks SET ${sets.join(", ")} WHERE id = ?1`).bind(id, ...values),
-    ...extra,
-    eventStatement(db, { boardId: board.id, taskId: id, actorId: viewer.user.id, kind: "task.updated", before, after }),
-    ...follow.statements,
-    ...inboxStatements(db, assigned),
-    ...(closed.length ? [unblockedStatement(db, closed, viewer.user.id)] : []),
-    releaseClaimsStatement(db, board.id),
-  ]);
+  /* A new parent or level can split a lane (COPL-289): a task one run holds put under a story another
+     run holds, or a task whose children other runs hold made a story while held. Refused, at the write. */
+  const replans = "parentId" in after || "level" in after;
+  let done: D1Result[];
+  try {
+    done = await db.batch([
+      bumpStatement(db, board.id),
+      db.prepare(`UPDATE tasks SET ${sets.join(", ")} WHERE id = ?1`).bind(id, ...values),
+      ...extra,
+      eventStatement(db, { boardId: board.id, taskId: id, actorId: viewer.user.id, kind: "task.updated", before, after }),
+      ...follow.statements,
+      ...inboxStatements(db, assigned),
+      ...(closed.length ? [unblockedStatement(db, closed, viewer.user.id)] : []),
+      releaseClaimsStatement(db, board.id),
+      ...(replans ? [laneGuardStatement(db, id)] : []),
+    ]);
+  } catch (error) {
+    /* Nothing else in the batch writes task_claims but to delete: a constraint on it is the guard's. */
+    if (!replans || !/task_claims/.test(String((error as Error)?.message))) throw error;
+    throw conflict(
+      `That would split a lane: ${task.key} and its story would be held by two different runs. A story's tasks are its lane's; try again once one of those claims ends`,
+      "lane",
+    );
+  }
   const unblocked = closed.length ? unblockedAudience(done[done.length - 2]) : [];
 
   /* A new stage or parent names everything above it too, old parent and

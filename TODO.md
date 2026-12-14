@@ -16,6 +16,10 @@ board doc "orchestration hardening, later".
       part of COPL-285): a box switched off while a start is on its way
       refuses it as `host_off`, and a run admitted first is in the switch's
       handoff ask. `checks/boxSwitch.check.ts` interleaves the two.
+- [x] A lane is one run either way round, checked at the write (COPL-289):
+      a story is refused as `lane` while another run holds one of its
+      tasks, and a new parent or level that would split a lane is refused
+      too. `checks/lanes.check.ts` interleaves claims both ways.
 
 ### Which box runs each agent (COPL-262)
 

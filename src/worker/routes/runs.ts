@@ -50,7 +50,12 @@
    A story is a lane (COPL-235): the run that claims a story does its tasks,
    claiming them one at a time beside the story, so one run holds several
    claims. While a run holds a live claim on an open story, any other run
-   claiming one of its tasks is refused with `lane`. When the lane run
+   claiming one of its tasks is refused with `lane`, and the other way
+   round: while another run holds one of its open tasks, claiming the story
+   is refused with `lane` too (COPL-289). Both are checked in the claim's
+   own batch (laneGuardStatement, repo/runs.ts), so two runs taking a story
+   and its task at once can't both win; a new parent or level on a task
+   (routes/tasks.ts patchTask) carries the same guard. When the lane run
    dies, deadRuns.ts puts back what it held as for any run: the task it was
    on and the story go to todo, and the tasks it closed stay closed. Claiming
    again a task this run already holds, with nothing else to do, only
@@ -118,7 +123,16 @@ import type { Changes } from "../live";
 import { boardAudience, bumped, bumpStatement, taskChange, versionOf } from "../repo/boards";
 import { hostIsOn } from "./hosts";
 import { releaseRunLocks } from "./mergeLock";
-import { claimUntil, correctSweptStatement, finishRunStatements, findRun, interactiveRun, LIVE_CLAIM, recordUsageStatement } from "../repo/runs";
+import {
+  claimUntil,
+  correctSweptStatement,
+  finishRunStatements,
+  findRun,
+  interactiveRun,
+  laneGuardStatement,
+  LIVE_CLAIM,
+  recordUsageStatement,
+} from "../repo/runs";
 import { bottomRank, eventStatement, findTask, listStages } from "../repo/tasks";
 import { enterRun, mint, RUN_PREFIX } from "../tokens";
 import { followStatements, requireAssignable, taskFor, taskIdOf, written } from "./tasks";
@@ -517,6 +531,43 @@ const heldBy = (c: ClaimRow) =>
     ? `@${c.handle}'s interactive session${c.client ? ` in ${clientLabel(c.client)}` : ""} (run ${shortRunId(c.run_id)}), until ${c.claimed_until}`
     : `@${c.handle}'s run ${shortRunId(c.run_id)}, until ${c.claimed_until}`;
 
+/**
+ * Why this run's claim on the task would split a lane (COPL-235, COPL-289),
+ * or null: its open story is held by another run, or it is an open story
+ * one of whose open tasks another run holds. Live claims only, so a lapsed
+ * claim or an ended run never stands in the way. Read from the database as
+ * it is now, the task's parent and level included, so it serves as the
+ * reason after the batch's guard (laneGuardStatement) refused one.
+ */
+async function laneSplit(db: D1Database, boardKey: string, task: { id: string; key: string }, runId: string | null): Promise<string | null> {
+  const lane = await db
+    .prepare(
+      `SELECT p.number, c.run_id, c.user_id, c.claimed_until, u.handle, r.kind, r.client, 1 AS live
+         FROM tasks k JOIN tasks p ON p.id = k.parent_id
+         JOIN task_claims c ON c.task_id = p.id JOIN runs r ON r.id = c.run_id JOIN users u ON u.id = c.user_id
+        WHERE k.id = ?1 AND p.level = 'story' AND p.deleted_at IS NULL AND p.completed_at IS NULL AND ${LIVE_CLAIM}
+          AND c.run_id IS NOT ?2`,
+    )
+    .bind(task.id, runId)
+    .first<ClaimRow & { number: number }>();
+  if (lane) return `${task.key} is part of story ${boardKey}-${lane.number}, which ${heldBy(lane)} holds as a lane; its tasks are that run's`;
+  const child = await db
+    .prepare(
+      `SELECT k.number, c.run_id, c.user_id, c.claimed_until, u.handle, r.kind, r.client, 1 AS live
+         FROM tasks s JOIN tasks k ON k.parent_id = s.id
+         JOIN task_claims c ON c.task_id = k.id JOIN runs r ON r.id = c.run_id JOIN users u ON u.id = c.user_id
+        WHERE s.id = ?1 AND s.level = 'story' AND s.deleted_at IS NULL AND s.completed_at IS NULL
+          AND k.deleted_at IS NULL AND k.completed_at IS NULL AND ${LIVE_CLAIM} AND c.run_id IS NOT ?2
+        ORDER BY k.number LIMIT 1`,
+    )
+    .bind(task.id, runId)
+    .first<ClaimRow & { number: number }>();
+  if (child) {
+    return `${task.key} is a story, and its task ${boardKey}-${child.number} is claimed by ${heldBy(child)}; a story's tasks are its lane's, so take the story once that claim ends`;
+  }
+  return null;
+}
+
 /** POST /api/tasks/:id/claim. See the header for every rule. */
 export async function postClaim(env: Env, viewer: Viewer, id: string, changes: Changes): Promise<Response> {
   const db = env.DB;
@@ -572,19 +623,8 @@ export async function postClaim(env: Env, viewer: Viewer, id: string, changes: C
     );
   }
   /* A story's tasks are done by the run that holds the story, its lane, and nobody else while it does. */
-  if (task.parentId) {
-    const lane = await db
-      .prepare(
-        `SELECT p.number, c.run_id, c.user_id, c.claimed_until, u.handle, r.kind, r.client, 1 AS live
-           FROM tasks p JOIN task_claims c ON c.task_id = p.id JOIN runs r ON r.id = c.run_id JOIN users u ON u.id = c.user_id
-          WHERE p.id = ?1 AND p.level = 'story' AND p.deleted_at IS NULL AND p.completed_at IS NULL AND ${LIVE_CLAIM}`,
-      )
-      .bind(task.parentId)
-      .first<ClaimRow & { number: number }>();
-    if (lane && lane.run_id !== runId) {
-      throw refused(`${task.key} is part of story ${board.key}-${lane.number}, which ${heldBy(lane)} holds as a lane; its tasks are that run's`, "lane");
-    }
-  }
+  const split = await laneSplit(db, board.key, task, runId ?? null);
+  if (split) throw refused(split, "lane");
   const existing = await currentClaim(db, task.id);
   if (existing?.live && existing.run_id !== runId) throw refused(`${task.key} is already claimed by ${heldBy(existing)}`, "claimed");
 
@@ -652,12 +692,17 @@ export async function postClaim(env: Env, viewer: Viewer, id: string, changes: C
         : []),
       ...(news ? [eventStatement(db, { boardId: board.id, taskId: task.id, actorId: me, kind: "task.claimed", before, after })] : []),
       ...follow.statements,
+      /* The lane's guard (COPL-289): the read above is a courtesy; this is the check, at the write,
+         so a story and its task claimed at once by two runs, either way round, can't both stand. */
+      laneGuardStatement(db, task.id),
     ];
     if (news) version = await bumped(db, board.id, statements);
     else await db.batch(statements);
   } catch (error) {
     const held = await currentClaim(db, task.id);
     if (held?.live && held.run_id !== runId) throw refused(`${task.key} was just claimed by ${heldBy(held)}`, "claimed");
+    const split = await laneSplit(db, board.key, task, runId ?? null);
+    if (split) throw refused(split, "lane");
     throw error;
   }
 

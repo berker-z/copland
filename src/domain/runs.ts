@@ -274,7 +274,8 @@ export type RunStartRefusal = (typeof RUN_START_REFUSALS)[number];
  * is closed, it is assigned to others and not the claimer, another run holds
  * a live claim on it, a task it depends on is still open (COPL-78), or
  * another run holds its parent story as a lane and so does its tasks itself
- * (COPL-235). A daemon tells them apart: "claimed" and "lane" pass when that
+ * (COPL-235), or, claiming a story, another run holds one of its tasks
+ * (COPL-289). A daemon tells them apart: "claimed" and "lane" pass when that
  * run ends, "waiting" when the tasks it waits on close, the first two do not.
  */
 export const CLAIM_REFUSALS = ["closed", "assigned_elsewhere", "claimed", "waiting", "lane"] as const;

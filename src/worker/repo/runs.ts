@@ -186,6 +186,36 @@ export function correctSweptStatement(db: D1Database, runId: string, status: Run
 }
 
 /**
+ * A lane split between runs (COPL-289), touching the task bound at `?task`:
+ * a live claim on an open story and a live claim on one of its open tasks,
+ * held by different runs, with that task as the story or as the task. A
+ * story's lane is one run (COPL-235), so the pair never stands. A write
+ * that could make one (a claim, either way round; a new parent or level)
+ * puts laneGuardStatement in its batch, so the check is at the write.
+ */
+export const LANE_SPLIT = (task: number) => `EXISTS (
+  SELECT 1 FROM tasks k JOIN tasks p ON p.id = k.parent_id
+    JOIN task_claims kc ON kc.task_id = k.id JOIN runs kr ON kr.id = kc.run_id
+    JOIN task_claims pc ON pc.task_id = p.id JOIN runs pr ON pr.id = pc.run_id
+   WHERE (k.id = ?${task} OR p.id = ?${task})
+     AND p.level = 'story' AND p.deleted_at IS NULL AND p.completed_at IS NULL
+     AND k.deleted_at IS NULL AND k.completed_at IS NULL
+     AND kc.run_id != pc.run_id
+     AND kc.claimed_until > ${NOW_SQL} AND kr.status = 'running'
+     AND pc.claimed_until > ${NOW_SQL} AND pr.status = 'running')`;
+
+/**
+ * The guard for LANE_SPLIT: a row that breaks NOT NULL, inserted only when
+ * the batch so far has split a lane, so it fails the batch and undoes all
+ * of it, as the claim's own guard does (routes/runs.ts postClaim).
+ */
+export function laneGuardStatement(db: D1Database, taskId: string): D1PreparedStatement {
+  return db
+    .prepare(`INSERT INTO task_claims (task_id, run_id, user_id, claimed_until) SELECT ?1, NULL, NULL, NULL WHERE ${LANE_SPLIT(1)}`)
+    .bind(taskId);
+}
+
+/**
  * Claims on this board that no longer stand: their task closed or was
  * deleted, it went to a blocked stage (it waits on a person now, and
  * whoever picks it up after the answer claims it again), or their principal
