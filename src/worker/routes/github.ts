@@ -14,7 +14,9 @@
    delivery lands on every board its repo is connected to, on the tasks of
    that board whose keys the code names (domain/github.ts):
 
-     push          a branch named with a key: on the task, open; deleted, closed
+     push          a branch named with a key, or whose new commits name keys
+                   (a story's branch, COPL-271): on those tasks, open;
+                   deleted, closed
      pull_request  a PR naming keys in its branch, title or closing keywords
      check_suite,  CI on a head commit, for whichever branch or PR has it
      status
@@ -199,6 +201,8 @@ interface Payload {
   ref?: string;
   after?: string;
   deleted?: boolean;
+  /** A push's commits; distinct is false for one already pushed elsewhere (main merged in). */
+  commits?: { message?: string; distinct?: boolean }[];
   action?: string;
   pull_request?: {
     number: number;
@@ -276,25 +280,23 @@ export async function postWebhook(request: Request, env: Env, ctx: ExecutionCont
 }
 
 /**
- * Drift (COPL-93), measured after the webhook has answered: a PR that opened
- * or moved (a retarget included), or every open PR into a branch that moved:
- * the default branch, or the branch of a lane's task below a stacked PR
- * (COPL-239).
+ * Drift (COPL-93), measured after the webhook has answered, on PRs into the
+ * default branch: one that opened or moved (retargeted onto it included), or
+ * every open one when the default branch moved.
  */
 function measureLater(env: Env, ctx: ExecutionContext, event: string, payload: Payload, repo: string, origin: string): void {
   const say = (what: string) => (error: unknown) =>
     console.warn(`measuring drift for ${what}: ${error instanceof Error ? error.message : error}`);
   const pr = payload.pull_request;
-  if (event === "pull_request" && pr?.state === "open" && pr.base && MOVES.includes(payload.action ?? "")) {
+  const main = payload.repository?.default_branch;
+  if (event === "pull_request" && pr?.state === "open" && main && pr.base?.ref === main && MOVES.includes(payload.action ?? "")) {
     const ref = { repo, number: pr.number, head: pr.head.sha, into: pr.base.ref };
     ctx.waitUntil(measureDrift(env, ctx, ref, origin).then(() => undefined, say(`${repo}#${pr.number}`)));
   }
-  const main = payload.repository?.default_branch;
-  const branch = payload.ref?.startsWith("refs/heads/") ? payload.ref.slice("refs/heads/".length) : null;
-  if (event === "push" && main && branch && !payload.deleted) {
+  if (event === "push" && main && payload.ref === `refs/heads/${main}` && !payload.deleted) {
     ctx.waitUntil(
       (async () => {
-        for (const ref of await openPulls(env.DB, repo, branch, main)) {
+        for (const ref of await openPulls(env.DB, repo, main)) {
           await measureDrift(env, ctx, ref, origin).catch(say(`${repo}#${ref.number}`));
         }
       })(),
@@ -332,14 +334,11 @@ export function upsertCode(
     state: PullState;
     ref: CodeRef;
     headSha: string | null;
-    /** A PR's target branch. */
+    /** A PR's target branch: drift measures only PRs into the default branch. */
     baseRef?: string | null;
   },
   now: string,
 ): D1PreparedStatement {
-  /* A PR retargeted (a stack's, to the default branch once the one below merges, COPL-239) starts over:
-     a fresh base, no old drift, no re-check of a branch it no longer merges into. */
-  const moved = `task_code.base_ref IS NOT NULL AND excluded.base_ref IS NOT NULL AND task_code.base_ref != excluded.base_ref`;
   return env.DB.prepare(
     `INSERT INTO task_code (id, task_id, repo_id, kind, name, title, url, state, ref, head_sha, ci, updated_at, base_ref)
      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11, ?12)
@@ -348,9 +347,6 @@ export function upsertCode(
        ci = CASE WHEN excluded.head_sha IS NULL OR task_code.head_sha IS excluded.head_sha THEN task_code.ci ELSE NULL END,
        ci_at = CASE WHEN excluded.head_sha IS NULL OR task_code.head_sha IS excluded.head_sha THEN task_code.ci_at ELSE NULL END,
        head_sha = coalesce(excluded.head_sha, task_code.head_sha),
-       base_sha = CASE WHEN ${moved} THEN NULL ELSE task_code.base_sha END,
-       drift = CASE WHEN ${moved} THEN NULL ELSE task_code.drift END,
-       revalidated_main = CASE WHEN ${moved} THEN NULL ELSE task_code.revalidated_main END,
        base_ref = coalesce(excluded.base_ref, task_code.base_ref),
        updated_at = excluded.updated_at`,
   ).bind(
@@ -371,26 +367,45 @@ export function upsertCode(
 
 /* Each of these answers the tasks whose code it changed. */
 
-async function onPush(env: Env, hook: HookRow, payload: Payload, now: string): Promise<string[]> {
+/**
+ * A push links the branch to the tasks it names: by its name, and (COPL-271)
+ * by the messages of the commits new in this push, which is how a lane's
+ * cards, committed one after another on their story's one branch, get that
+ * branch as their code. Commits a push only brings over from elsewhere (main
+ * merged in) aren't distinct, so they name nothing. Every task already on
+ * the branch moves with it: its head, and closed once it is deleted.
+ */
+export async function onPush(env: Env, hook: HookRow, payload: Payload, now: string): Promise<string[]> {
   const branch = payload.ref?.startsWith("refs/heads/") ? payload.ref.slice("refs/heads/".length) : null;
   if (!branch) return [];
-  const tasks = await tasksNumbered(env, hook, keysIn(hook.board_key, branch));
-  if (!tasks.size) return [];
+  const named = new Set(keysIn(hook.board_key, branch));
+  const mentioned = payload.deleted
+    ? []
+    : (payload.commits ?? []).filter((c) => c.distinct !== false).flatMap((c) => keysIn(hook.board_key, c.message ?? ""));
+  const tasks = await tasksNumbered(env, hook, [...new Set([...named, ...mentioned])]);
   const url = `https://github.com/${hook.repo}/tree/${branch.split("/").map(encodeURIComponent).join("/")}`;
   const sha = payload.deleted ? null : (payload.after ?? null);
-  await env.DB.batch(
-    [...tasks.values()].map((taskId) =>
+  const state: PullState = payload.deleted ? "closed" : "open";
+  const [moved] = await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE task_code SET state = ?3,
+         ci = CASE WHEN ?4 IS NULL OR head_sha IS ?4 THEN ci ELSE NULL END,
+         ci_at = CASE WHEN ?4 IS NULL OR head_sha IS ?4 THEN ci_at ELSE NULL END,
+         head_sha = coalesce(?4, head_sha), updated_at = ?5
+        WHERE repo_id = ?1 AND kind = 'branch' AND name = ?2 RETURNING task_id`,
+    ).bind(hook.id, branch, state, sha, now),
+    ...[...tasks].map(([number, taskId]) =>
       upsertCode(
         env,
-        { taskId, repoId: hook.id, kind: "branch", name: branch, title: null, url, state: payload.deleted ? "closed" : "open", ref: "closes", headSha: sha },
+        { taskId, repoId: hook.id, kind: "branch", name: branch, title: null, url, state, ref: named.has(number) ? "closes" : "mentions", headSha: sha },
         now,
       ),
     ),
-  );
-  return [...tasks.values()];
+  ]);
+  return [...new Set([...tasks.values(), ...(moved.results as { task_id: string }[]).map((r) => r.task_id)])];
 }
 
-async function onPull(env: Env, hook: HookRow, payload: Payload, now: string, changes: Changes): Promise<string[]> {
+export async function onPull(env: Env, hook: HookRow, payload: Payload, now: string, changes: Changes): Promise<string[]> {
   const pr = payload.pull_request;
   if (!pr) return [];
   const refs = pullRefs(hook.board_key, { branch: pr.head.ref, title: pr.title, body: pr.body ?? "" });

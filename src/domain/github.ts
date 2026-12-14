@@ -44,10 +44,15 @@ export function keysIn(boardKey: string, text: string): number[] {
 /** GitHub's closing keywords (close, closes, closed, fix, fixes, fixed, resolve, resolves, resolved). */
 const CLOSING = "(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)";
 
-/** Task numbers a PR body closes: "Fixes COPL-73", "closes: copl-73". */
+/**
+ * Task numbers a PR body closes: "Fixes COPL-73", "closes: copl-73", and a
+ * list after one keyword, "Fixes COPL-71, COPL-72 and COPL-70", which is how
+ * a story's one PR closes its cards and the story (COPL-271).
+ */
 export function closedIn(boardKey: string, body: string): number[] {
-  const re = new RegExp(`\\b${CLOSING}:?\\s+${escape(boardKey)}-(\\d{1,9})(?![0-9])`, "gi");
-  return [...new Set([...body.matchAll(re)].map((m) => Number(m[1])))];
+  const key = `${escape(boardKey)}-\\d{1,9}(?![0-9])`;
+  const re = new RegExp(`\\b${CLOSING}:?\\s+${key}(?:\\s*(?:,|&|\\band\\b)\\s*(?:${CLOSING}:?\\s+)?${key})*`, "gi");
+  return [...new Set([...body.matchAll(re)].flatMap((m) => keysIn(boardKey, m[0])))];
 }
 
 /**
@@ -140,9 +145,8 @@ export interface Drift {
   /** Someone re-checked the PR against this `main` (revalidate). */
   revalidated: boolean;
   /**
-   * The branch `main` is the head of: the PR's target. The default branch,
-   * or for a lane's stacked PR the branch of the task below it until GitHub
-   * retargets it (COPL-239). Absent in drift kept before then: "main".
+   * The branch `main` is the head of: the repo's default branch, which the
+   * PR targets. Absent in drift kept before COPL-239: "main".
    */
   into?: string;
 }

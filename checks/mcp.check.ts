@@ -175,7 +175,7 @@ t(
 /* Stories are lanes (COPL-237): a lead plans an epic as stories, and a story's run does its tasks in turn. */
 t(
   "the guide's Leading section plans an epic as stories that are lanes, and runs a story as one",
-  /A story is a lane: one run does its tasks one after another in one worktree, one branch and one PR each; with GitHub the PRs stack/.test(leading) &&
+  /A story is a lane: one run does its tasks one after another in one worktree; with GitHub on the story's one branch, landing as one PR/.test(leading) &&
     /tasks that touch the same files go in the same story, stories that share no files run side by side, and a story that needs another's result depends_on it/.test(leading) &&
     leading.includes("Parallelism comes from stories, not tasks") &&
     leading.includes("with no approval step") &&
@@ -184,8 +184,8 @@ t(
     !/An epic or a story[^.]*is led/.test(leading),
 );
 t(
-  "the guide's Code section says a lane makes each task's branch, stacked with GitHub and from main without",
-  /A story's run \(a lane, see Leading\) starts detached at main instead and makes each task's branch itself[^.]*with GitHub as a stack[^.]*plain git remote from main/.test(code),
+  "the guide's Code section says a lane makes one branch for the story with GitHub and one per task from main without",
+  /A story's run \(a lane, see Leading\) starts detached at main instead and makes its branches itself[^.]*with GitHub one branch for the whole story[^.]*plain git remote one per task, from main/.test(code),
 );
 /* Handoffs (COPL-243): the marker, the four parts, when a lane hands off, and that it is no failure. */
 const handoffs = para("Handoffs");
@@ -203,16 +203,19 @@ t(
     /two exceptions: review_first work[^.]*and a lane that hands off \(see Handoffs\)/.test(para("Runs and claims")),
 );
 
-/* A lane's stack (COPL-240): bases, Fixes per PR, bottom-up merge commits, retargeting, review_first holding it. */
-const stacks = para("Stacks");
+/* A story lands as one PR (COPL-271): one branch, commits naming their tasks, one Fixes for each, review_first holding it. */
+const stories = para("Stories");
 t(
-  "the guide's Stacks section says how a lane builds and merges its stack",
-  stacks.includes("gh pr create --base <branch below>") &&
-    /Fixes <its own key>\\?` and names no other task/.test(stacks) &&
-    /Merge bottom-up[^.]*never a squash/.test(stacks) &&
-    stacks.includes("gh pr edit <n> --base main") &&
-    /review_first on a task in the stack[^.]*end the lane there/.test(stacks) &&
-    stacks.includes("git push origin HEAD:main"),
+  "the guide's Stories section says how a lane builds a story on one branch and lands it as one PR",
+  /one branch for the story, named after the story/.test(stories) &&
+    /each message naming that task's key/.test(stories) &&
+    /A task in a story opens no PR of its own/.test(stories) &&
+    /closing keyword for each of its tasks and the story/.test(stories) &&
+    /merge it once with a merge commit/.test(stories) &&
+    /review_first on any task of the story[^.]*review_held_by/.test(stories) &&
+    /A task not in a story[^.]*gets a PR of its own/.test(stories) &&
+    stories.includes("git push origin HEAD:main") &&
+    !/stack/i.test(code + leading + stories + para("Merging") + para("GitHub")),
 );
 /* The merge lock (COPL-230): taken before main comes in, released after, a queue waited out by handing off. */
 const merging = para("Merging");
@@ -224,7 +227,7 @@ t(
     /queued for the merge[^.]*finish_run \{ status: completed, handoff: true \}/.test(merging) &&
     /within 15 minutes/.test(merging) &&
     /take the repo's merge lock \(merge_lock, see Merging\) and hold it through \(4\)/.test(para("Code")) &&
-    /under the merge lock/.test(stacks),
+    /under the merge lock/.test(stories),
 );
 t(
   "the guide's Leading section puts what a child has to act on in that child's brief",
