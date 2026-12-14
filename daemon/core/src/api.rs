@@ -40,6 +40,17 @@ pub struct Me {
     /// Missing from a server older than COPL-53.
     #[serde(default)]
     pub access: Option<Access>,
+    /// For an agent's request that named its box (`HOST_HEADER`, `Api::me_at`): whether its owner
+    /// has that box on (COPL-263). Missing from an older server, and for a request naming none.
+    #[serde(default)]
+    pub host: Option<MeHost>,
+}
+
+/// `GET /api/me`'s `host`: the box the request named, and whether it is on in Copland.
+#[derive(Debug, Clone, Deserialize)]
+pub struct MeHost {
+    pub hostname: String,
+    pub on: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -348,6 +359,10 @@ pub struct Run {
     /// on with the same work. False from a server older than that.
     #[serde(default)]
     pub handed_off: bool,
+    /// Copland says stop it (COPL-264): its box was turned off, it was asked to hand off, and the
+    /// grace has passed. Its daemon stops it as interrupted. False from an older server.
+    #[serde(default)]
+    pub stop: bool,
 }
 
 /// The header the live socket's upgrade names its host with (`HOST_HEADER` in `src/domain/hosts.ts`).
@@ -916,6 +931,13 @@ impl Api {
 
     pub async fn me(&self, cred: &Secret) -> ApiResult<Me> {
         self.send(self.http.get(self.url("/api/me")), cred).await
+    }
+
+    /// The same, naming this box (COPL-263): an agent's answer then says whether its owner has it
+    /// on (`Me::host`).
+    pub async fn me_at(&self, cred: &Secret, host: &str) -> ApiResult<Me> {
+        self.send(self.http.get(self.url("/api/me")).header(HOST_HEADER, host), cred)
+            .await
     }
 
     /// The token's person's agents' work, by pole (what the box draws). Refused for an agent's token.

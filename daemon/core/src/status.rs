@@ -76,6 +76,11 @@ pub struct Agent {
     /// version 1 shipped, so an older daemon's status has none.
     #[serde(default)]
     pub waiting_for_slot: Option<String>,
+    /// This box is off for the agent in Copland (COPL-265): its owner runs it on another box, or
+    /// none. Nothing starts until they turn this one on; a release here doesn't lift it. Added
+    /// after version 1 shipped, so an older daemon's status has none.
+    #[serde(default)]
+    pub off_in_copland: bool,
     /// Every run going, oldest first.
     pub runs: Vec<Run>,
     /// Each board repo checked from this machine (COPL-178): coding tasks on one it can't push to
@@ -265,6 +270,7 @@ impl Agent {
             out_of_usage_until: a.until(SystemTime::now()).map(rfc3339),
             account: a.account.clone(),
             waiting_for_slot: a.waiting_for_slot.clone(),
+            off_in_copland: a.off_in_copland,
             runs: a
                 .runs
                 .iter()
@@ -367,6 +373,9 @@ impl Agent {
             about.insert(0, format!("configured as {}", self.configured));
         }
         out.push_str(&format!("  {}\n", about.join(" · ")));
+        if self.off_in_copland {
+            out.push_str("  ‖ off in Copland: starts nothing until its owner turns this box on\n");
+        }
         if self.held {
             out.push_str("  ‖ held on this machine: starts nothing until released\n");
         }
@@ -478,6 +487,7 @@ mod tests {
         a.waiting = vec!["T-1".into(), "T-2".into()];
         a.messages = 1;
         a.held = true;
+        a.off_in_copland = true;
         a.account = Some("claude-code (b…@…)".into());
         a.waiting_for_slot = a.account.clone();
         a.run_started("aaaa", "T-1");
@@ -562,6 +572,7 @@ mod tests {
                     "out_of_usage_until": null,
                     "account": "claude-code (b…@…)",
                     "waiting_for_slot": "claude-code (b…@…)",
+                    "off_in_copland": true,
                     "runs": [
                         {
                             "run": "aaaa",
@@ -630,8 +641,10 @@ mod tests {
         /* Nor one from before accounts (COPL-232): no account, nothing waiting for a slot. */
         v["agents"][0].as_object_mut().unwrap().remove("account");
         v["agents"][0].as_object_mut().unwrap().remove("waiting_for_slot");
+        /* Nor one from before the box's switch (COPL-265): not off. */
+        v["agents"][0].as_object_mut().unwrap().remove("off_in_copland");
         let old = serde_json::from_value::<Status>(v).unwrap();
-        assert!(!old.agents[0].held && old.agents[0].repos.is_empty());
+        assert!(!old.agents[0].held && !old.agents[0].off_in_copland && old.agents[0].repos.is_empty());
         assert_eq!(
             (
                 old.agents[0].account.as_deref(),
@@ -758,6 +771,7 @@ mod tests {
             Status::of(&st).render(),
             "@me/dev  ● T-1, messages\n  \
              https://copland.example · live connected · claude-code (b…@…)\n  \
+             ‖ off in Copland: starts nothing until its owner turns this box on\n  \
              ‖ held on this machine: starts nothing until released\n  \
              ‖ waiting for a slot on claude-code (b…@…)\n  \
              ● T-1: run aaaa since 23:20 UTC in /code/repo/T-1\n  \
