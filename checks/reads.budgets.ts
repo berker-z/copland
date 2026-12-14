@@ -98,4 +98,7 @@ export const BUDGETS: Record<string, Budget> = {
   /* The first tick of each hour adds runs, tokens and task_files. Not flat:
      the files pass reads the files closed tasks keep for FILES_KEEP_MS. */
   "cron: housekeeping, the hourly tick": { rows: 1000, flat: false },
+  /* The hourly purge finding nothing due (COPL-113): deleted tasks by the
+     tasks_deleted index, and the boards table. */
+  "cron: purge, nothing due": { rows: 6, flat: true },
 };

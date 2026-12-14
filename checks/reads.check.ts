@@ -38,6 +38,7 @@ const { getMyWork, getReady } = await import("../src/worker/routes/work.ts");
 const { getRecipients } = await import("../src/worker/routes/messages.ts");
 const { getTokens } = await import("../src/worker/routes/tokens.ts");
 const { housekeep } = await import("../src/worker/housekeeping.ts");
+const { purge } = await import("../src/worker/purge.ts");
 const { releaseClaimsStatement } = await import("../src/worker/repo/runs.ts");
 
 /** How far a flat route's two seeds may differ: rows, or a share of the smaller. */
@@ -487,6 +488,15 @@ function housekeepingTick(minute: number) {
   };
 }
 
+/** The hourly purge with nothing due (COPL-113): what finding nothing costs. A first pass drains what the seed has, uncounted. */
+async function purgeIdle(env: Env, _seeded: Seeded, skip: () => void): Promise<Response> {
+  const files = { delete: async () => undefined };
+  while (Object.values(await purge(env.DB, files, new Date())).some((n) => n > 0));
+  skip();
+  await purge(env.DB, files, new Date());
+  return new Response("{}");
+}
+
 /** What each route is asked, and by whom: the browser's person, the daemon's agent for ready. */
 const ROUTES: Record<string, (env: Env, seeded: Seeded, skip: () => void) => Promise<Response>> = {
   "GET /api/boards": (env) => getBoards(env, sam),
@@ -511,6 +521,7 @@ const ROUTES: Record<string, (env: Env, seeded: Seeded, skip: () => void) => Pro
   "write: stale claims released": claimsReleased,
   "cron: housekeeping, a 5-minute tick": housekeepingTick(5),
   "cron: housekeeping, the hourly tick": housekeepingTick(0),
+  "cron: purge, nothing due": purgeIdle,
 };
 
 /** Nobody is connected: the Durable Object that would say so isn't here. */

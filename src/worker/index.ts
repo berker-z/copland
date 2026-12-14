@@ -32,7 +32,8 @@ import { personalViewer } from "./access";
 import { finishLogin, logout, startCalendarConnect, startLogin } from "./auth";
 import { sweepStaleRuns } from "./deadRuns";
 import type { Env } from "./env";
-import { housekeep } from "./housekeeping";
+import { housekeep, hourlyTick } from "./housekeeping";
+import { purge } from "./purge";
 import { errorResponse, HttpError, notFound } from "./http";
 import { connectDesk } from "./desk";
 import { Changes, connectLive } from "./live";
@@ -523,13 +524,18 @@ export default {
   /*
    * The cron in wrangler.jsonc: supervised runs gone quiet put their tasks
    * back (COPL-97), device requests are tidied, and rows nothing reads any
-   * more are deleted (housekeeping.ts, COPL-112).
+   * more are deleted (housekeeping.ts, COPL-112), with what was deleted over
+   * 30 days ago purged on the hour (purge.ts, COPL-113). The hour is the
+   * tick's scheduled time, so a tick that runs late still counts as its own.
    */
-  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+  async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     await sweepStaleRuns(env, ctx);
     const changes = new Changes();
     await sweepDeviceRequests(env, changes);
     changes.publish(env, ctx, null);
-    await housekeep(env.DB);
+    const now = new Date(controller.scheduledTime);
+    await housekeep(env.DB, now);
+    /* Deleted tasks and archived boards over 30 days old, files first (COPL-113): hourly, as the keep-window deletes. */
+    if (hourlyTick(now)) await purge(env.DB, env.FILES, now);
   },
 } satisfies ExportedHandler<Env>;

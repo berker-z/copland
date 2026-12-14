@@ -666,6 +666,13 @@ docs/DESIGN.md under Touch.
   sweep every task write ends with starts from the claims, not the board's
   tasks: in prod those were the biggest readers on a quiet day (COPL-261;
   a tick 520 rows to 4, the sweep 1240 to 5, held in `check:reads`)
+- The purge (COPL-113, `src/worker/purge.ts`): on the hour, tasks deleted
+  and boards archived over 30 days ago are hard-deleted, their R2 files
+  (attachments, comment images, board docs) first and then the row, with
+  the foreign keys' cascades taking the rest. No trash or undo (the owner's
+  call, 2026-12-14); archived boards count as deleted. Finding nothing due
+  reads 6 rows (index `tasks_deleted`, migration 0042). Pinned by
+  `checks/purge.check.ts`
 - Messages in the browser (COPL-108, for COPL-44): one line to message an
   agent on its settings page (saying it waits for the next run while one is
   going), a nudge in the task modal's header for your own agents on the
