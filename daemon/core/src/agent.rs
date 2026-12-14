@@ -2027,14 +2027,17 @@ impl RunCtx {
         };
         /* A lane (COPL-245), or a lone coding task (COPL-230: one queued for its merge turn hands off):
         where its task stood, to tell a handoff from an ending; after one, the next session carries on
-        from the task's own handoff. */
+        from the task's own handoff. So does one whose worktree was made here just now from its
+        pushed branch (COPL-266): it ran on another box, which handed off when it went off. */
         let mut story_before = None;
         if let Some(ws) = workspace.as_mut().filter(|ws| !ws.read_only && brief == Brief::Work) {
             let now = self.story_now(&wake.task_id).await;
-            if lanes.continuing {
+            let pushed = ws.handoff.as_ref().is_some_and(|h| h.pushed);
+            if lanes.continuing || pushed {
                 ws.handoff = Some(chain::Handoff {
                     from: key.clone(),
                     text: now.as_ref().and_then(|n| n.note.as_ref()).map(|c| c.text.clone()),
+                    pushed,
                 });
             }
             story_before = now;
@@ -2591,12 +2594,15 @@ impl RunCtx {
             Some(ws) => ws,
             None => workspace::lane(dir, remote, repo, key).await?,
         };
+        /* A story already worked on elsewhere (COPL-266) carries on from its own handoff, which
+           the session fills in, rather than from the story it waited on. */
         let handoff = match after {
-            Some(after) => Some(chain::Handoff {
+            Some(after) if ws.handoff.is_none() => Some(chain::Handoff {
                 from: after.to_string(),
                 text: self.handoff_of(after).await,
+                pushed: false,
             }),
-            None => None,
+            _ => ws.handoff.clone(),
         };
         Ok(Workspace { handoff, ..ws })
     }

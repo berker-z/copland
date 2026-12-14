@@ -56,6 +56,21 @@ pub const HANDOFF_MARKER: &str = "## Handoff";
 pub struct Handoff {
     pub from: String,
     pub text: Option<String>,
+    /// The worktree was made on this box just now from the branch as it was pushed (COPL-266):
+    /// the work ran on another box, or its worktree here is gone, so only pushed work carried
+    /// over. `from` is then the task itself.
+    pub pushed: bool,
+}
+
+impl Handoff {
+    /// A worktree made from `key`'s pushed branch, its handoff still to be read (`text` None).
+    pub fn pushed(key: &str) -> Self {
+        Handoff {
+            from: key.to_string(),
+            text: None,
+            pushed: true,
+        }
+    }
 }
 
 /// The newest of a task's comments (`GET /api/tasks/:id/comments`, oldest first) whose first line

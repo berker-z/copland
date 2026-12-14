@@ -30,8 +30,10 @@ of it is in, the daemon runs as an always-on service on every machine.
       socket hears `agents`, says "off in Copland", takes `host_off` as no
       strike, starts no fresh session after a handoff on a box gone off, and
       stops a run its keepalive reads `stop` on, as interrupted.
-- [ ] A task picked up on another box continues from the pushed branch and
-      the handoff (COPL-266).
+- [x] A task picked up on another box continues from the pushed branch and
+      the handoff (COPL-266): a lane or coding task with no worktree on this
+      box makes one on its branch as pushed, and its prompt quotes its newest
+      handoff and says only pushed work carried over.
 - [x] The switches on /wired, under the power lines (COPL-267): each
       agent's boxes, live or greyed with when they were last seen, their
       runtimes and an `[on ]`/`[off]` switch; one that would send a run home
@@ -86,7 +88,9 @@ removable: its agent and its tables come out with one migration, and the
       with the Pi packages, under the Free plan's 3 MB, and the `AI`
       binding and the new `v2` Durable Object migration need a deploy.
 - [ ] Desk's transcript only grows. "New chat" (a Pi reset) starts a fresh
-      context; nothing compacts or trims old ones yet.
+      context; nothing compacts or trims old ones, by choice: the pane's
+      header shows how full it is (`12k / 128k`, yellow past half,
+      COPL-258) and the person decides.
 - [ ] Nothing merged yet: the branches `copl-252-…` onwards are stacked.
 
 ### Phones and small screens

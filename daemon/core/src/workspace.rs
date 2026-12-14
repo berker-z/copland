@@ -37,6 +37,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow, bail};
 use tokio::process::Command;
 
+use crate::chain::Handoff;
+
 /// A realized workspace, for the runtime's environment and the log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Workspace {
@@ -216,30 +218,7 @@ pub async fn realize(code_dir: &Path, remote: &str, repo: &str, key: &str, title
 
     /* The task's branch from before (the title may have changed since): the key is what matters. */
     if let Some(branch) = existing_branch(&clone, key).await? {
-        if git(
-            &clone,
-            &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")],
-        )
-        .await
-        .is_ok()
-        {
-            git(&clone, &["worktree", "add", "--quiet", &path, &branch]).await?;
-        } else {
-            git(
-                &clone,
-                &[
-                    "worktree",
-                    "add",
-                    "--quiet",
-                    "--track",
-                    "-b",
-                    &branch,
-                    &path,
-                    &format!("origin/{branch}"),
-                ],
-            )
-            .await?;
-        }
+        let pushed = add_on(&clone, &path, &branch).await?;
         let base = git(&dir, &["merge-base", "HEAD", &target]).await?;
         return Ok(Workspace {
             repo: repo.into(),
@@ -253,7 +232,7 @@ pub async fn realize(code_dir: &Path, remote: &str, repo: &str, key: &str, title
             read_only: false,
             pull_requests: true,
             after: None,
-            handoff: None,
+            handoff: pushed.then(|| Handoff::pushed(key)),
             lane: false,
         });
     }
@@ -287,15 +266,27 @@ pub async fn realize(code_dir: &Path, remote: &str, repo: &str, key: &str, title
 /// task starts. A new one is made detached at the default branch's head as fetched just now, on
 /// no branch, since no work goes on the story's own. One an earlier run left is found as it is,
 /// on whichever task's branch that run was on.
+///
+/// A story whose branch exists already (COPL-266: named with its key, as its run makes it since
+/// COPL-272) but with no worktree on this box was worked on elsewhere, on a box since turned off,
+/// or here before its worktree went: the new worktree goes on that branch, and when the branch is
+/// only on the remote, the workspace says so (`Handoff::pushed`) so the prompt says what carried
+/// over.
 pub async fn lane(code_dir: &Path, remote: &str, repo: &str, key: &str) -> Result<Workspace> {
     let (clone, dir) = paths(code_dir, repo, key)?;
     let target = sync(&clone, remote).await?;
     let fresh = !dir.join(".git").exists();
+    let mut pushed = false;
     if fresh {
         git(&clone, &["worktree", "prune"]).await?;
         tokio::fs::create_dir_all(dir.parent().expect("a worktree path has a parent")).await?;
         let path = dir.to_string_lossy().to_string();
-        git(&clone, &["worktree", "add", "--quiet", "--detach", &path, &target]).await?;
+        match existing_branch(&clone, key).await? {
+            Some(branch) => pushed = add_on(&clone, &path, &branch).await?,
+            None => {
+                git(&clone, &["worktree", "add", "--quiet", "--detach", &path, &target]).await?;
+            }
+        }
     }
     let branch = git(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
     let base = git(&dir, &["merge-base", "HEAD", &target]).await?;
@@ -311,9 +302,28 @@ pub async fn lane(code_dir: &Path, remote: &str, repo: &str, key: &str) -> Resul
         read_only: false,
         pull_requests: true,
         after: None,
-        handoff: None,
+        handoff: pushed.then(|| Handoff::pushed(key)),
         lane: true,
     })
+}
+
+/// A worktree at `path` on `branch`, a branch named for its task that exists already: the local
+/// one when there is one, or else a new local branch tracking the remote's. True when it came
+/// from the remote alone, which is when only pushed work carried over (COPL-266).
+async fn add_on(clone: &Path, path: &str, branch: &str) -> Result<bool> {
+    let local = git(clone, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")])
+        .await
+        .is_ok();
+    if local {
+        git(clone, &["worktree", "add", "--quiet", path, branch]).await?;
+    } else {
+        git(
+            clone,
+            &["worktree", "add", "--quiet", "--track", "-b", branch, path, &format!("origin/{branch}")],
+        )
+        .await?;
+    }
+    Ok(!local)
 }
 
 /// Hand story `from`'s lane worktree on to story `key`, which depends on it (COPL-244): its lane
@@ -974,6 +984,62 @@ mod tests {
         assert!(remove(&code, "o/r", "COPL-227").await.unwrap());
         assert!(!ws.dir.exists());
         assert_eq!(existing_branch(&ws.clone, "COPL-240").await.unwrap(), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// COPL-266: work moves between boxes through the remote alone. A story's branch and a task's,
+    /// pushed from one box's code_dir, are picked up in another's, whose new worktree goes on them
+    /// and says it came from the pushed branch; what wasn't pushed stays behind. Back on the first
+    /// box, its own branches are no "pushed" pickup.
+    #[tokio::test]
+    async fn a_branch_pushed_from_one_box_is_picked_up_on_another() {
+        let root = scratch("boxes");
+        let remote = origin(&root).await;
+        let (a, b) = (root.join("box-a"), root.join("box-b"));
+
+        /* Box A: the lane makes the story's branch, commits a task and pushes it, then leaves one file uncommitted. */
+        let ws = lane(&a, &remote, "o/r", "COPL-262").await.unwrap();
+        assert!(ws.handoff.is_none());
+        git(&ws.dir, &["switch", "--quiet", "-c", "copl-262-box-switch", "origin/main"])
+            .await
+            .unwrap();
+        commit(&ws.dir, &[("pushed.txt", "p")], "COPL-263: the switch").await;
+        git(&ws.dir, &["push", "--quiet", "-u", "origin", "copl-262-box-switch"])
+            .await
+            .unwrap();
+        std::fs::write(ws.dir.join("unpushed.txt"), "u").unwrap();
+        let pushed = git(&ws.dir, &["rev-parse", "HEAD"]).await.unwrap();
+
+        /* Box B has no worktree for it: it makes one on the story's branch as pushed. */
+        let moved = lane(&b, &remote, "o/r", "COPL-262").await.unwrap();
+        assert!(moved.fresh && moved.lane);
+        assert_eq!(moved.branch, "copl-262-box-switch");
+        assert_eq!(git(&moved.dir, &["rev-parse", "HEAD"]).await.unwrap(), pushed);
+        assert_eq!(moved.handoff, Some(Handoff::pushed("COPL-262")));
+        assert!(moved.dir.join("pushed.txt").exists() && !moved.dir.join("unpushed.txt").exists());
+        assert_eq!(
+            git(&moved.dir, &["rev-parse", "--abbrev-ref", "@{upstream}"]).await.unwrap(),
+            "origin/copl-262-box-switch"
+        );
+        /* A later run on box B finds that worktree, no pickup. */
+        assert!(lane(&b, &remote, "o/r", "COPL-262").await.unwrap().handoff.is_none());
+
+        /* A lone task the same way. */
+        let task = realize(&a, &remote, "o/r", "COPL-9", "Fix it").await.unwrap();
+        commit(&task.dir, &[("fix.txt", "f")], "COPL-9: fix").await;
+        git(&task.dir, &["push", "--quiet", "-u", "origin", &task.branch]).await.unwrap();
+        let there = realize(&b, &remote, "o/r", "COPL-9", "Fix it, renamed").await.unwrap();
+        assert_eq!(there.branch, "copl-9-fix-it");
+        assert!(there.dir.join("fix.txt").exists());
+        assert_eq!(there.handoff, Some(Handoff::pushed("COPL-9")));
+
+        /* Box A again, its worktree gone but its local branch kept: not a pickup from the remote. */
+        git(&task.clone, &["worktree", "remove", "--force", &task.dir.to_string_lossy()])
+            .await
+            .unwrap();
+        let back = realize(&a, &remote, "o/r", "COPL-9", "Fix it").await.unwrap();
+        assert_eq!(back.branch, "copl-9-fix-it");
+        assert!(back.handoff.is_none());
         let _ = std::fs::remove_dir_all(&root);
     }
 

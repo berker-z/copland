@@ -156,7 +156,10 @@ The daemon's window keeps a copy of the table in `daemon/box/src/theme.rs`; add 
   tools pulse, and the header's meta says "working…"; a run that ended
   without an answer leaves one `text-xs text-yellow` line saying why. A
   "New chat" (a Pi reset, the pen icon among the header's controls) shows
-  as a `text-faint` rule with the words in it. The box is a textarea that
+  as a `text-faint` rule with the words in it. The header's subtitle says
+  how full the context is, `12k / 128k` from the last model call's prompt
+  tokens, `text-muted`, `text-yellow` past half, and nothing after a new
+  chat until the next answer (COPL-258). The box is a textarea that
   grows to four lines, enter sends and shift+enter breaks the line; while
   Desk is busy and the box is empty its button is "stop", red on hover.
   New cards Desk proposes are a `border-faint` block: a `text-xs
