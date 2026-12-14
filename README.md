@@ -88,11 +88,11 @@ A box gets its tokens through a device login, so nobody copies a token around (`
 
 Every machine you might work on runs the daemon all the time as a user service, started at login, and none of them does anything until you switch it on for an agent. That switch is the one on/off: it is under /wired, in the tray, and in the box (`t` on its agents screen). The tray starts with your desktop session; quitting it closes only the tray. The launcher has one entry, "Copland", which opens the box.
 
-On NixOS with home-manager, the flake in `daemon/` does the install:
+On NixOS with home-manager, the repo's flake does the install (it builds from `daemon/` only, so a web change leaves the package alone):
 
 ```nix
-# flake.nix inputs: pin a commit of main, and move the pin to update
-copland.url = "github:berker-z/copland/<commit>?dir=daemon";
+# flake.nix inputs: `nix flake update copland` takes the newest main
+copland.url = "github:berker-z/copland";
 
 # home-manager, with inputs.copland.homeManagerModules.default imported
 services.copland = {

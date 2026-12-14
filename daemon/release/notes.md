@@ -28,7 +28,7 @@ xattr -dr com.apple.quarantine /Applications/Copland.app
 ## Nix (x86_64-linux, aarch64-linux)
 
 ```sh
-nix run github:berker-z/copland/@TAG@?dir=daemon
+nix run github:berker-z/copland/@TAG@
 ```
 
 Prebuilt in the `@CACHE@` Cachix cache: `cachix use @CACHE@` once, or add `https://@CACHE@.cachix.org` and its key to your substituters, and Nix downloads it instead of building. On NixOS, take it as a flake input (see the README).

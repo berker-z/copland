@@ -291,7 +291,7 @@ docs/DESIGN.md under Touch.
 - [ ] The daemon (COPL-9) beyond headless: the GPUI window on the same
       loop (COPL-33) is `copland-box`, drawing all four poles from
       `/api/wired` with your own token (`owner_token_file`) and packaged in
-      `daemon/flake.nix`. Release builds (COPL-56) come from
+      the repo's `flake.nix`. Release builds (COPL-56) come from
       `.github/workflows/box-release.yml` on a `box-v*` tag: Linux x86_64
       and aarch64 tarballs, an unsigned macOS arm64 app, and the Nix
       package pushed to Cachix. Not yet run on GitHub; the cache, its
@@ -949,7 +949,7 @@ docs/DESIGN.md under Touch.
   `tray.autostart`), the daemon as a user
   unit with the package's binary in ExecStart and the declared runtimes on
   its PATH, and the tray tied to `graphical-session.target`
-  (`daemon/nix/hm-module.nix`). `nix flake check ./daemon` evaluates it in a
+  (`daemon/nix/hm-module.nix`). `nix flake check` evaluates it in a
   home configuration with a stub package and fails when its unit drifts
   from `release/copland-daemon.service`; CI runs it when the Nix files
   change. No NixOS VM test yet. A daemon or box from the Nix store
