@@ -40,6 +40,11 @@ import { createAI } from "agents/models/pi-ai";
 import {
   DESK_TOOLS,
   DESK_WRITES,
+  deskNewsText,
+  NEWS_IN_PROMPT,
+  NEWS_KEPT,
+  type DeskNews,
+  type DeskNewsLine,
   parseDeskDecision,
   parseDeskSay,
   PROPOSE_DEFINITION,
@@ -47,14 +52,15 @@ import {
   type DeskServerMessage,
   type Proposal,
 } from "@/domain/desk";
+import type { LiveEvent } from "@/domain/live";
 import type { Viewer } from "@/domain/types";
 import type { Env } from "./env";
 import { forbidden } from "./http";
 import { runApi } from "./index";
 import { apiCaller } from "./integrations";
-import { Changes } from "./live";
+import { Changes, forwardToDesk } from "./live";
 import { runTool, toolDefinitions } from "./mcp";
-import { deskViewer, ensureDesk, findDesk, joinDeskBoards } from "./repo/desk";
+import { deskNews, deskViewer, ensureDesk, findDesk, joinDeskBoards } from "./repo/desk";
 import { findUserById } from "./repo/users";
 import { asVia } from "./tokens";
 
@@ -88,6 +94,9 @@ function withMaxTokens<P extends { streamSimple: (...args: never[]) => unknown }
 /** Set by connectDesk on the request it hands the object. */
 const USER_HEADER = "x-copland-desk-user";
 const ORIGIN_HEADER = "x-copland-desk-origin";
+const DESK_HEADER = "x-copland-desk-agent";
+/** How many tasks Desk watches for news at once, newest first. */
+const WATCH_MAX = 50;
 
 /** The person's answer to a proposal, delivered to its parked call under the call's id. */
 const DECISION = defineSignal({ name: "copland.desk-decision", version: 1, schema: obj({ approve: bool() }) });
@@ -131,7 +140,7 @@ export class Desk extends DurableObject<Env> {
     this.registry.install(
       defineExtension({
         name: "copland",
-        sections: [section("preamble", () => this.preamble(), { tag: false })],
+        sections: [section("preamble", () => this.preamble(), { tag: false }), section("news", () => this.newsForPrompt())],
         tools: [
           ...toolDefinitions(DESK_TOOLS).map((tool) =>
             defineTool({
@@ -141,6 +150,9 @@ export class Desk extends DurableObject<Env> {
               replay: DESK_WRITES.has(tool.name) ? "unsafe" : "safe",
               execute: async (args) => {
                 const { text, isError } = await this.call(tool.name, args);
+                /* A task it changed, or messaged someone about, is one whose news it reports. */
+                const task = (args as { task?: unknown }).task;
+                if (!isError && DESK_WRITES.has(tool.name) && typeof task === "string") await this.watchTasks([task]);
                 return { output: [{ type: "text", text: text.length > RESULT_MAX ? `${text.slice(0, RESULT_MAX)}\n…(cut)` : text }], isError };
               },
             }),
@@ -201,6 +213,7 @@ export class Desk extends DurableObject<Env> {
       if (key) made.push(`${key} ${card.title}`);
       else failed.push(`"${card.title}": ${text.slice(0, 200)}`);
     }
+    await this.watchTasks(made.map((m) => m.split(" ")[0]));
     return [`Approved: created ${made.length} of ${proposal.cards.length}.`, ...made, ...failed.map((f) => `Not created ${f}`)].join("\n");
   }
 
@@ -239,17 +252,92 @@ export class Desk extends DurableObject<Env> {
     return asVia("Desk", () => runTool(name, args, { viewer, call, origin }));
   }
 
+  /* ----------------------------------------------------------- news --- */
+
+  /**
+   * Watch these tasks (keys) for news: the newest WATCH_MAX, by id. The
+   * first watch starts the news clock, so nothing older is told.
+   */
+  private async watchTasks(keys: string[]): Promise<void> {
+    const parsed = keys.map((k) => /^([A-Za-z][A-Za-z0-9]*)-(\d+)$/.exec(k.trim())).filter((m) => m !== null);
+    if (!parsed.length) return;
+    const { results } = await this.env.DB.prepare(
+      `SELECT t.id FROM tasks t JOIN boards b ON b.id = t.board_id
+        WHERE (b.key, t.number) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?1))`,
+    )
+      .bind(JSON.stringify(parsed.map((m) => [m[1].toUpperCase(), Number(m[2])])))
+      .all<{ id: string }>();
+    const held = (await this.ctx.storage.get<string[]>("watch")) ?? [];
+    const watch = [...held.filter((id) => !results.some((r) => r.id === id)), ...results.map((r) => r.id)].slice(-WATCH_MAX);
+    await this.ctx.storage.put("watch", watch);
+    if (!(await this.ctx.storage.get("news-since"))) await this.ctx.storage.put("news-since", new Date().toISOString());
+  }
+
+  /** The news kept, oldest first. */
+  private async news(): Promise<DeskNewsLine[]> {
+    return (await this.ctx.storage.get<DeskNewsLine[]>("news")) ?? [];
+  }
+
+  private hearing: Promise<void> = Promise.resolve();
+
+  /**
+   * Called over RPC by the Desk agent's hub with each live event it gets
+   * (live.ts forwardToDesk). Most are nothing to Desk: a change on one of
+   * the owner's boards to a task it doesn't watch costs only a storage read
+   * here. An inbox change, or one naming a watched task, reads what
+   * happened since the last news (repo/desk.ts deskNews), keeps a line per
+   * thing and sends the news to every open pane. It never runs the model;
+   * the model sees the latest news in its prompt next time it is asked.
+   * One at a time, so two events never tell the same thing twice.
+   */
+  async hear(event: LiveEvent): Promise<void> {
+    this.hearing = this.hearing.then(() => this.takeNews(event)).catch((error: unknown) => console.warn("desk news failed", error));
+    await this.hearing;
+  }
+
+  private async takeNews(event: LiveEvent): Promise<void> {
+    const watch = new Set((await this.ctx.storage.get<string[]>("watch")) ?? []);
+    const inbox = event.topics.includes("inbox");
+    if (!inbox && !(event.tasks ?? []).some((id) => watch.has(id))) return;
+    const [deskId, since] = await Promise.all([this.ctx.storage.get<string>("desk"), this.ctx.storage.get<string>("news-since")]);
+    if (!deskId) return;
+    const from = since ?? new Date().toISOString();
+    const rows = await deskNews(this.env.DB, deskId, [...watch], from);
+    if (!since) await this.ctx.storage.put("news-since", from);
+    if (!rows.length) return;
+    const fresh = rows
+      .map((row, i) => ({ row, text: deskNewsText(row, watch), i }))
+      .filter((n): n is { row: DeskNews; text: string; i: number } => n.text !== null)
+      .map(({ row, text, i }) => ({ id: `${Date.parse(row.at)}-${i}`, at: Date.parse(row.at), text }));
+    const news = [...(await this.news()), ...fresh].slice(-NEWS_KEPT);
+    await this.ctx.storage.put({ news, "news-since": rows[rows.length - 1].at });
+    if (!fresh.length) return;
+    const message = { type: "news", lines: news } as const;
+    for (const socket of this.ctx.getWebSockets()) this.send(socket, message);
+  }
+
+  /** The latest news, for the model: it hears of things only when it is next asked. */
+  private async newsForPrompt(): Promise<string | undefined> {
+    const news = (await this.news()).slice(-NEWS_IN_PROMPT);
+    if (!news.length) return undefined;
+    return `What happened lately on its own, oldest first (already shown to the user; mention it only if it matters to what they ask):\n${news
+      .map((n) => `${new Date(n.at).toISOString().slice(0, 16).replace("T", " ")} ${n.text}`)
+      .join("\n")}`;
+  }
+
   /* --------------------------------------------------------- the socket --- */
 
   override async fetch(request: Request): Promise<Response> {
     const userId = request.headers.get(USER_HEADER);
     const origin = request.headers.get(ORIGIN_HEADER);
-    if (!userId || !origin) return new Response("Desk is reached through /api/desk/live", { status: 400 });
-    await this.ctx.storage.put({ user: userId, origin });
+    const deskId = request.headers.get(DESK_HEADER);
+    if (!userId || !origin || !deskId) return new Response("Desk is reached through /api/desk/live", { status: 400 });
+    await this.ctx.storage.put({ user: userId, origin, desk: deskId });
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server);
     await this.watch();
     if (this.view) this.send(server, { type: "view", value: this.view });
+    this.send(server, { type: "news", lines: await this.news() });
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -344,6 +432,9 @@ export async function connectDesk(request: Request, env: Env, ctx: ExecutionCont
   headers.delete("cookie");
   headers.set(USER_HEADER, viewer.user.id);
   headers.set(ORIGIN_HEADER, url.origin);
+  headers.set(DESK_HEADER, desk.id);
+  /* Its agent's hub passes on what it hears, for the news (COPL-256). */
+  await forwardToDesk(env, desk.id, viewer.user.id);
   const stub = env.DESK.get(env.DESK.idFromName(viewer.user.id));
   return stub.fetch(new Request(request, { headers }));
 }

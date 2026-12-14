@@ -14,6 +14,10 @@
    waits on them. Approve creates them all; afterwards the block says how it
    ended, with the new keys.
 
+   News (COPL-256), what moved on its own on work Desk touched (a reply, a
+   comment, a move, a run ending), is a `text-xs` line with a left rule,
+   placed among the rest by time. The model doesn't write it.
+
    The box at the bottom grows to four lines; enter sends, shift+enter
    breaks the line. While Desk is busy the button is "stop". What you send
    then waits its turn: Pi answers it after the current run. "New chat"
@@ -107,6 +111,8 @@ function Line({ line, decide }: { line: DeskLine; decide: (callId: string, appro
   switch (line.kind) {
     case "proposal":
       return <ProposalCard line={line} decide={(approve) => decide(line.callId, approve)} />;
+    case "news":
+      return <p className="text-xs text-ink border-l-2 border-muted pl-2 break-words">{linked(line.text)}</p>;
     case "you":
       return (
         <p className="bg-raised text-bright px-2.5 py-1.5 whitespace-pre-wrap break-words">

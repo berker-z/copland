@@ -168,6 +168,56 @@ const badArgs = await asDesk("move_task", { task: "NEW-1", column: "doing" });
 t("bad arguments come back as the tool's answer", badArgs.isError && /Unknown argument/.test(badArgs.text));
 t("a tool outside the MCP is refused", (await runTool("nope", {}, { viewer: deskAs, call: caller(deskAs), origin: "" })).isError);
 
+/* --- news (COPL-256) --- */
+const { deskNews } = await import("../src/worker/repo/desk.ts");
+const { deskNewsText, withNews } = await import("../src/domain/desk.ts");
+db.exec(`
+  INSERT INTO events (id, board_id, task_id, actor_id, kind, after, created_at) VALUES
+    ('n1', 'b5', 't5', 'ada', 'task.updated', '{"stageId":"s5a"}', '2030-01-01T00:00:01.000Z'),
+    ('n2', 'b5', 't5', 'sam', 'task.updated', '{"stageId":"s5b"}', '2030-01-01T00:00:02.000Z'),
+    ('n3', 'b5', 't5', 'ada', 'task.updated', '{"dueDate":"2030-02-01","rank":3}', '2030-01-01T00:00:03.000Z');
+  INSERT INTO comments (id, task_id, author_id, text, created_at) VALUES ('nc1', 't5', 'ada', 'Done on my side', '2030-01-01T00:00:04.000Z'),
+    ('nc2', 't2', 'ada', 'Not watched', '2030-01-01T00:00:04.000Z');
+  INSERT INTO messages (id, sender_id, recipient_id, text, created_at) VALUES ('nm1', 'sam', '${fresh.id}', 'On it, will report back', '2030-01-01T00:00:05.000Z');
+  INSERT INTO inbox_items (id, user_id, kind, message_id, actor_id, created_at) VALUES ('ni1', '${fresh.id}', 'message', 'nm1', 'sam', '2030-01-01T00:00:05.000Z');
+`);
+const news = await deskNews(real, fresh.id, ["t5"], "2029-12-31T00:00:00.000Z");
+const watchedSet = new Set(["t5"]);
+const told = news.map((n) => deskNewsText(n, watchedSet));
+t(
+  "news on a watched task: others' moves, field changes and comments, oldest first, not the owner's own or Desk's",
+  told.join(" | ") === "@ada moved NEW-1 to todo | @ada changed due date on NEW-1 | @ada commented on NEW-1: Done on my side | @sam replied: On it, will report back",
+);
+t(
+  "an unwatched task's comment is no news",
+  !told.some((s) => s?.includes("Not watched")) && (await deskNews(real, fresh.id, [], "2029-12-31T00:00:00.000Z")).every((n) => n.source === "inbox"),
+);
+t("nothing before the cursor comes again", (await deskNews(real, fresh.id, ["t5"], "2030-01-01T00:00:05.000Z")).length === 0);
+const runRow = { source: "run", at: "", kind: "completed", task_id: "t5", actor: "sam/dev", key: "NEW", number: 1, text: "shipped" } as const;
+t(
+  "a run ending, a mention elsewhere, and none for a mention on a watched task (its comment line says it)",
+  deskNewsText(runRow, watchedSet) === "@sam/dev's run on NEW-1 finished: shipped" &&
+    deskNewsText({ ...runRow, source: "inbox", kind: "mentioned", task_id: "t2", key: "ADA", text: "@sam/desk look" }, watchedSet) === "@sam/dev mentioned Desk on ADA-1: @sam/desk look" &&
+    deskNewsText({ ...runRow, source: "inbox", kind: "mentioned" }, watchedSet) === null,
+);
+const placed = withNews(
+  [
+    { kind: "you", id: "a", text: "hi", at: 10 },
+    { kind: "note", id: "r", text: "New chat" },
+    { kind: "desk", id: "b", text: "yo", at: 30 },
+  ],
+  [
+    { id: "x", at: 20, text: "between" },
+    { id: "y", at: 40, text: "after" },
+  ],
+);
+t("news is placed among the lines by time", placed.map((l) => l.id).join(",") === "a,r,news-x,b,news-y");
+const fsMod = await import("node:fs");
+t(
+  "the hubs pass events on to Desk; Desk never polls",
+  /\.hear\(event\)/.test(fsMod.readFileSync("src/worker/live.ts", "utf8")) && !/setInterval|setAlarm|setTimeout/.test(fsMod.readFileSync("src/worker/desk.ts", "utf8")),
+);
+
 /* --- the chat as the pane draws it --- */
 t("a message is trimmed and capped", parseDeskSay({ text: "  hi " }) === "hi" && (await throws(() => parseDeskSay({ text: "x".repeat(DESK_MESSAGE_MAX + 1) }))) && (await throws(() => parseDeskSay({ text: " " }))));
 const view = {

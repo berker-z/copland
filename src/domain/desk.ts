@@ -109,10 +109,108 @@ export function parseDeskDecision(message: { callId?: unknown; approve?: unknown
   return { callId: message.callId, approve: message.approve };
 }
 
-/** What the object sends: the view, its changes, or why something it was asked failed. */
+/* ------------------------------------------------------------ news --- */
+
+/**
+ * News (COPL-256): what moved on its own, said in the chat without the
+ * model. The Desk object hears the live events Copland already sends to
+ * the Desk agent's hub (an inbox item for it, a change on a board it is
+ * on), and when one is about a message to Desk or a task it watches (one
+ * it moved, commented on, updated, messaged about or proposed), it reads
+ * what happened (repo/desk.ts deskNews) and keeps a line per thing.
+ */
+export interface DeskNews {
+  source: "inbox" | "event" | "comment" | "run";
+  /** ISO time. */
+  at: string;
+  /** inbox: message or mentioned; event: its kind; run: how it ended. */
+  kind: string;
+  task_id: string | null;
+  actor: string;
+  key: string | null;
+  number: number | null;
+  /** A message's or comment's text, an event's `after` JSON, a run's reason. */
+  text: string | null;
+  /** The stage an event moved the task to. */
+  stage?: string | null;
+}
+
+/** One line of news as the chat keeps it. */
+export interface DeskNewsLine {
+  id: string;
+  /** ms since the epoch, to place it among the chat's lines. */
+  at: number;
+  text: string;
+}
+
+/** The most news the object keeps, and puts in front of the model. */
+export const NEWS_KEPT = 100;
+export const NEWS_IN_PROMPT = 8;
+
+const clip = (text: string, max: number) => {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+};
+
+const FIELD_WORDS: Record<string, string> = {
+  brief: "notes",
+  assigneeIds: "assignees",
+  labelIds: "labels",
+  dueDate: "due date",
+  startDate: "start date",
+  parentId: "parent",
+  dependsOn: "dependencies",
+};
+
+/** A news row as one line, or null for one not worth a line. `watched` drops mentions the task's own lines already cover. */
+export function deskNewsText(row: DeskNews, watched: ReadonlySet<string>): string | null {
+  const task = row.key && row.number !== null ? `${row.key}-${row.number}` : null;
+  const who = `@${row.actor}`;
+  switch (row.source) {
+    case "inbox":
+      if (row.kind === "message") return `${who} replied${task ? ` about ${task}` : ""}: ${clip(row.text ?? "", 280)}`;
+      if (row.task_id && watched.has(row.task_id)) return null;
+      return `${who} mentioned Desk on ${task}: ${clip(row.text ?? "", 200)}`;
+    case "comment":
+      return `${who} commented on ${task}: ${clip(row.text ?? "", 200)}`;
+    case "run": {
+      const ended = row.kind === "completed" ? "finished" : row.kind;
+      return `${who}'s run on ${task} ${ended}${row.text ? `: ${clip(row.text, 160)}` : ""}`;
+    }
+    case "event": {
+      if (row.kind === "task.deleted") return `${who} deleted ${task}`;
+      if (row.kind === "task.claimed") return `${who} picked up ${task}${row.stage ? `, now in ${row.stage}` : ""}`;
+      if (row.stage) return `${who} moved ${task} to ${row.stage}`;
+      let fields: string[] = [];
+      try {
+        fields = Object.keys(JSON.parse(row.text ?? "{}") as object).filter((k) => !["rank", "completedAt", "followed"].includes(k));
+      } catch {
+        /* Not JSON: say nothing about fields. */
+      }
+      return fields.length ? `${who} changed ${fields.map((f) => FIELD_WORDS[f] ?? f).join(", ")} on ${task}` : null;
+    }
+  }
+}
+
+/** The chat's lines with the news placed among them by time, each before the first line after it. */
+export function withNews(lines: DeskLine[], news: DeskNewsLine[]): DeskLine[] {
+  if (!news.length) return lines;
+  const out: DeskLine[] = [];
+  let n = 0;
+  for (const line of lines) {
+    const at = "at" in line ? line.at : undefined;
+    while (at !== undefined && n < news.length && news[n].at < at) out.push({ kind: "news", id: `news-${news[n].id}`, text: news[n++].text });
+    out.push(line);
+  }
+  while (n < news.length) out.push({ kind: "news", id: `news-${news[n].id}`, text: news[n++].text });
+  return out;
+}
+
+/** What the object sends: the view, its changes, the news (all it keeps, whenever it grows), or why something it was asked failed. */
 export type DeskServerMessage =
   | { type: "view"; value: unknown }
   | { type: "ops"; ops: unknown }
+  | { type: "news"; lines: DeskNewsLine[] }
   | { type: "error"; message: string };
 
 /** The text of a "say", or why it is refused. */
@@ -129,6 +227,8 @@ type Part = { type: string; text?: string; name?: string; id?: string; arguments
 interface PiMessage {
   role: string;
   stopReason?: string;
+  /** ms since the epoch. */
+  timestamp?: number;
   content: string | Part[];
   toolCallId?: string;
   toolName?: string;
@@ -152,12 +252,17 @@ interface PiLive {
 }
 
 /** One line of the chat as the pane draws it. */
-export type DeskLine =
+export type DeskLine = (
   | { kind: "you"; id: string; text: string }
   | { kind: "desk"; id: string; text: string }
   | { kind: "action"; id: string; tool: string; what: string; error: string | null }
   | { kind: "proposal"; id: string; callId: string; proposal: Proposal; state: ProposalState; result: string | null }
-  | { kind: "note"; id: string; text: string };
+  | { kind: "note"; id: string; text: string }
+  | { kind: "news"; id: string; text: string }
+) & {
+  /** When the message behind it was written (ms), where Pi says; withNews places news by it. */
+  at?: number;
+};
 
 /** What the session is doing now, beside the lines. */
 export interface DeskLive {
@@ -222,26 +327,27 @@ export function deskLines(view: PiView | null): { lines: DeskLine[]; live: DeskL
     }
     for (const [i, message] of (entry.model ?? []).entries()) {
       const id = `${entry.id}.${i}`;
+      const at = message.timestamp;
       if (message.role === "user") {
         const text = textOf(message.content);
-        if (text) lines.push(entry.kind === "pi.user" ? { kind: "you", id, text } : { kind: "note", id, text });
+        if (text) lines.push(entry.kind === "pi.user" ? { kind: "you", id, text, at } : { kind: "note", id, text, at });
       } else if (message.role === "assistant" && Array.isArray(message.content)) {
         for (const part of message.content) {
           if (part.type === "toolCall" && part.id) calls.set(part.id, { tool: part.name ?? "?", args: part.arguments ?? {} });
         }
         const text = plainText(textOf(message.content).trim());
-        if (text) lines.push({ kind: "desk", id, text });
+        if (text) lines.push({ kind: "desk", id, text, at });
         for (const part of message.content) {
           if (part.type !== "toolCall" || part.name !== PROPOSE_TOOL || !part.id) continue;
           proposals.set(part.id, lines.length);
-          lines.push({ kind: "proposal", id: `${id}.${part.id}`, callId: part.id, proposal: readProposal(part.arguments ?? {}), state: "pending", result: null });
+          lines.push({ kind: "proposal", id: `${id}.${part.id}`, callId: part.id, proposal: readProposal(part.arguments ?? {}), state: "pending", result: null, at });
         }
       } else if (message.role === "toolResult") {
-        const at = message.toolCallId ? proposals.get(message.toolCallId) : undefined;
-        const held = at === undefined ? undefined : lines[at];
+        const index = message.toolCallId ? proposals.get(message.toolCallId) : undefined;
+        const held = index === undefined ? undefined : lines[index];
         if (held?.kind === "proposal") {
           const result = textOf(message.content);
-          lines[at!] = { ...held, state: proposalState(result, !!message.isError), result: result.slice(0, 400) };
+          lines[index!] = { ...held, state: proposalState(result, !!message.isError), result: result.slice(0, 400) };
           continue;
         }
         const call = message.toolCallId ? calls.get(message.toolCallId) : undefined;
@@ -252,6 +358,7 @@ export function deskLines(view: PiView | null): { lines: DeskLine[]; live: DeskL
           tool,
           what: actionWhat(tool, call?.args),
           error: message.isError ? textOf(message.content).slice(0, 200) : null,
+          at,
         });
       }
     }

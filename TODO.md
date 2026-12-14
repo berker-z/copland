@@ -30,6 +30,20 @@ removable: its agent and its tables come out with one migration, and the
       them is only in the chat. A crash halfway through creating them
       leaves the ones made so far, and the call is not retried.
 - [ ] No editing a proposal before approving; reject and ask again.
+- [x] News in the chat (COPL-256): replies, mentions, and on tasks Desk
+      touched, others' moves, edits, comments and finished runs, passed on
+      by the Desk agent's hub. Tried on `vite` dev with a test agent:
+      reply, claim, comment and finished run each showed up as they
+      happened.
+- [ ] Every write on its owner's boards wakes the Desk object for a
+      storage read, because Desk is on all of them; fine at one person's
+      scale, worth a filter in the hub if it shows in the bill. Each hub's
+      broadcast also reads one storage key once per instance to learn
+      whether it is a Desk's.
+- [ ] News reads at most 20 of each kind per event; a burst bigger than
+      that can skip some, since the cursor moves to the newest read.
+- [ ] Whether the news in the prompt helps the model is untested: asked
+      "any word from scout?", it read its inbox instead.
 - [ ] Not tried deployed: the Worker bundle grows to about 850 KB gzipped
       with the Pi packages, under the Free plan's 3 MB, and the `AI`
       binding and the new `v2` Durable Object migration need a deploy.

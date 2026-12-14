@@ -62,9 +62,9 @@ export function d1(db: DatabaseSync): D1Database {
     batch: async (stmts: Stmt[]) => {
       db.exec("BEGIN");
       try {
-        /* A RETURNING statement answers its rows, as D1's batch does. */
+        /* A RETURNING statement or a read answers its rows, as D1's batch does. */
         const out = stmts.map((s) => {
-          if (/\bRETURNING\b/i.test(s.sql)) {
+          if (/\bRETURNING\b/i.test(s.sql) || /^\s*SELECT\b/i.test(s.sql)) {
             const results = db.prepare(s.sql).all(...s.args).map((r) => plain(r));
             return { results, meta: { changes: results.length } };
           }

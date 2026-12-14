@@ -22,6 +22,10 @@
    it holds and patches that in, or reads the board whole when the log
    can't say. A missed message costs a read, never a stale screen.
 
+   Desk listens too (COPL-256), without a socket: its agent's hub, told
+   whose Desk it is (forwardToDesk), passes each event on to that Desk
+   object (desk.ts hear), which decides whether it is news.
+
    The daemon and the box listen too (COPL-62), with a Bearer token in the
    upgrade's Authorization header, resolved like any other request. A socket
    lands in its principal's own hub: an agent's token hears what is sent to
@@ -53,6 +57,8 @@ const PING = "ping";
 const PONG = "pong";
 /** Set by connectLive on the request it hands the hub; whatever a client sent under it is dropped. */
 const TOKEN_HEADER = "x-copland-live-token";
+/** Where a Desk agent's hub keeps whose Desk it is (forwardToDesk). */
+const DESK_OWNER = "desk-owner";
 /** The close code for a socket whose token stopped working; the client's next attempt gets a 401. */
 const CREDENTIAL_GONE = 4001;
 
@@ -97,6 +103,29 @@ export class LiveHub extends DurableObject<Env> {
         /* Closing under us; webSocketClose tidies up. */
       }
     }
+    /* A Desk agent's hub has no sockets of its own; it passes what it hears to its owner's Desk (COPL-256). */
+    const owner = await this.deskOwner();
+    if (owner) {
+      try {
+        await this.env.DESK.get(this.env.DESK.idFromName(owner)).hear(event);
+      } catch (error) {
+        console.warn("desk news failed", error);
+      }
+    }
+  }
+
+  /** The owner whose Desk this hub's agent is, as forwardToDesk stored it; read once per instance. */
+  private deskOwnerHeld: Promise<string | null> | undefined;
+  private deskOwner(): Promise<string | null> {
+    this.deskOwnerHeld ??= this.ctx.storage.get<string>(DESK_OWNER).then((owner) => owner ?? null);
+    return this.deskOwnerHeld;
+  }
+
+  /** Called over RPC by connectDesk on the Desk agent's own hub: pass what this hub hears to that owner's Desk. */
+  async forwardToDesk(ownerId: string): Promise<void> {
+    if ((await this.deskOwner()) === ownerId) return;
+    await this.ctx.storage.put(DESK_OWNER, ownerId);
+    this.deskOwnerHeld = Promise.resolve(ownerId);
   }
 
   /**
@@ -125,6 +154,11 @@ export class LiveHub extends DurableObject<Env> {
     /* 1005/1006 mean no code was given; close() refuses those. */
     socket.close(code === 1005 || code === 1006 ? 1000 : code, "bye");
   }
+}
+
+/** Have the Desk agent's hub pass what it hears to its owner's Desk (LiveHub.forwardToDesk). */
+export async function forwardToDesk(env: Env, deskId: string, ownerId: string): Promise<void> {
+  await hub(env, deskId).forwardToDesk(ownerId);
 }
 
 function hub(env: Env, userId: string): DurableObjectStub<LiveHub> {
