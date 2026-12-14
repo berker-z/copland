@@ -1293,14 +1293,13 @@ mod tests {
             cost_usd: Some(0.5),
             turns: None,
             duration_ms: Some(60_000),
-            resumed: false,
             from_handoff: false,
         };
         assert_eq!(
             finish_body(Ending::Completed, Some("exit 0 after 1m 0s"), Some(&usage)),
             json!({ "status": "completed", "interrupted": false, "reason": "exit 0 after 1m 0s",
                     "usage": { "inputTokens": 1, "outputTokens": 2, "cacheReadTokens": 3, "cacheWriteTokens": 4,
-                               "costUsd": 0.5, "durationMs": 60_000, "resumed": false } })
+                               "costUsd": 0.5, "durationMs": 60_000 } })
         );
         /* COPL-241: started from a handoff, it says so; otherwise the field stays out, for older servers. */
         let handed = Usage {

@@ -983,10 +983,10 @@ impl AgentLoop {
         for (key, repo) in found {
             let lookup = match self.api.task(&self.agent.token, &key).await {
                 Ok(t) if t.completed_at.is_some() => {
-                    /* A task waiting on it may carry on in it (COPL-189): kept until that one starts. */
+                    /* A story waiting on a closed story may carry on in its worktree (COPL-244): kept until that one starts. */
                     match self.api.dependents(&self.agent.token, &t.id).await {
                         Ok(waiting) if chain::waited_on(&t, &waiting, code_dir) => {
-                            tracing::debug!(task = %key, "closed, and a task waiting on it may carry on in its worktree; kept");
+                            tracing::debug!(task = %key, "closed, and a story waiting on it may carry on in its worktree; kept");
                             Lookup::Open
                         }
                         _ => Lookup::Closed,
@@ -1006,7 +1006,6 @@ impl AgentLoop {
                 Ok(false) => {}
                 Err(e) => tracing::warn!(task = %key, "removing its worktree: {e:#}"),
             }
-            chain::forget_session(&self.paths.state_dir, &key);
         }
         Ok(())
     }
@@ -1605,7 +1604,7 @@ struct TaskInfo {
     task: Option<crate::api::Task>,
     source: Option<crate::api::CodeSource>,
     board: Option<BoardShell>,
-    /// The task a worker's run would carry on from (COPL-189), with the agent's `resume_chains`.
+    /// The closed story a lane's run carries on from (COPL-244).
     after: Option<String>,
     /// The open story assigned to the agent that this leaf is a task of, by key (COPL-236): the
     /// story's lane run does it, so no run of its own starts for it.
@@ -2044,7 +2043,6 @@ impl RunCtx {
             tracing::info!(run = %short, task = %key, dir = %ws.dir.display(), branch = %ws.branch, fresh = ws.fresh, "workspace ready");
             self.update(|s| s.run_worktree(&short, ws.dir.clone()));
         }
-        let resume = workspace.as_ref().and_then(|ws| self.resume(&short, &key, ws));
 
         /* The program the run starts, for the plain word on one that dies at once. */
         let runtime = runner::program(match (&workspace, &self.agent.code_command) {
@@ -2066,7 +2064,6 @@ impl RunCtx {
                 state_dir: &self.paths.state_dir,
                 runtime_dir: &self.paths.runtime_dir,
                 workspace: workspace.as_ref(),
-                resume: resume.as_deref(),
                 last_word: self.last_word,
             },
             self.shutdown.clone(),
@@ -2128,24 +2125,15 @@ impl RunCtx {
             /* The runtime finished it first (finish_run), and its word stands. */
             tracing::info!(run = %short, task = %key, "runtime {how}; run {status} (finished by the runtime)");
         }
-        /* Its session, for a chain's next task (COPL-189). */
-        if let (Some(ws), Some(session)) = (&workspace, &ended.session) {
-            if self.agent.resume_chains && !ws.read_only && !ws.lane {
-                if let Err(e) = chain::save_session(&self.paths.state_dir, &key, &run_id, session) {
-                    tracing::warn!(run = %short, task = %key, "keeping its session: {e:#}");
-                }
-            }
-        }
-        /* A closed task's worktree has nothing left to do, unless a task waiting on it will carry on
-        in it (COPL-189); its branch lives on in the remote. */
+        /* A closed task's worktree has nothing left to do, unless a story waiting on it will carry on
+        in it (COPL-244); its branch lives on in the remote. */
         if let Some(ws) = &workspace {
             if let Ok(t) = self.api.task(&self.agent.token, &wake.task_id).await {
-                if t.completed_at.is_some() && !self.kept_for_chain(&t, ws.lane).await {
+                if t.completed_at.is_some() && !self.kept_for_next(&t).await {
                     match workspace::remove(&self.agent.code_dir, &ws.repo, &ws.key).await {
                         Ok(_) => tracing::info!(task = %key, "task closed; its worktree is removed"),
                         Err(e) => tracing::warn!(task = %key, "removing its worktree: {e:#}"),
                     }
-                    chain::forget_session(&self.paths.state_dir, &key);
                 }
             }
         }
@@ -2273,50 +2261,17 @@ impl RunCtx {
         (handed(true, now.open, was.as_deref(), is.as_deref(), streak), streak)
     }
 
-    /// The session a chain's next task resumes (COPL-189): the one the run on the task before it
-    /// kept, carried to where the worktree is now, for a Claude Code `code_command` with
-    /// `resume_chains`. Taken from that task, whose worktree this is now. None, to start cold, when
-    /// there is none or it can't be carried.
-    fn resume(&self, run: &str, key: &str, ws: &Workspace) -> Option<String> {
-        let after = ws.after.as_deref()?;
-        let code = self.agent.code_command.as_deref()?;
-        let kept = chain::load_session(&self.paths.state_dir, after);
-        chain::forget_session(&self.paths.state_dir, after);
-        if !self.agent.resume_chains || !chain::resumable(code) {
-            return None;
-        }
-        let Some(kept) = kept else {
-            tracing::info!(run = %run, task = %key, "carries on in {after}'s worktree; no session of it kept, so starting cold");
-            return None;
-        };
-        let carried = chain::claude_dir()
-            .ok_or_else(|| anyhow!("no HOME or CLAUDE_CONFIG_DIR"))
-            .and_then(|claude| chain::carry_session(&claude, &kept.session, &ws.dir));
-        match carried {
-            Ok(()) => {
-                tracing::info!(run = %run, task = %key, session = %kept.session, "resuming {after}'s session (its run {})", runner::short(&kept.run));
-                Some(kept.session)
-            }
-            Err(e) => {
-                tracing::warn!(run = %run, task = %key, "resuming {after}'s session: {e:#}; starting cold");
-                None
-            }
-        }
-    }
-
-    /// Whether a closed task's worktree stays for a task waiting on it (`chain::waited_on`). For a
-    /// task, only with `resume_chains`: this agent's own run on it is ending, and it would carry
-    /// on in it. A story's lane worktree, always: a story waiting on it carries on in it whatever
-    /// `resume_chains` says (COPL-244).
-    async fn kept_for_chain(&self, task: &crate::api::Task, lane: bool) -> bool {
-        if !self.agent.resume_chains && !lane {
+    /// Whether a closed task's worktree stays for a story waiting on it (`chain::waited_on`): only a
+    /// story's lane worktree does, which a story depending on it carries on in (COPL-244).
+    async fn kept_for_next(&self, task: &crate::api::Task) -> bool {
+        if task.level.as_deref() != Some("story") {
             return false;
         }
         match self.api.dependents(&self.agent.token, &task.id).await {
             Ok(waiting) => {
                 let kept = chain::waited_on(task, &waiting, &self.agent.code_dir);
                 if kept {
-                    tracing::info!(task = %task.key, "task closed; its worktree stays for the task waiting on it");
+                    tracing::info!(task = %task.key, "story closed; its worktree stays for the story waiting on it");
                 }
                 kept
             }
@@ -2464,7 +2419,6 @@ impl RunCtx {
                 state_dir: &self.paths.state_dir,
                 runtime_dir: &self.paths.runtime_dir,
                 workspace: None,
-                resume: None,
                 last_word: self.last_word,
             },
             self.shutdown.clone(),
@@ -2532,10 +2486,8 @@ impl RunCtx {
             task.has_children(),
         );
         let source = board.repos.first().map(|r| r.source());
-        /* A chain's next task (with resume_chains), or a lane whose story depends on another, which
-        always carries on from it (COPL-244). */
-        let carries = (self.agent.resume_chains && role == Role::Worker) || role == Role::Lane;
-        let after = match (&self.user_id, carries) {
+        /* A lane whose story depends on another carries on from it (COPL-244). */
+        let after = match (&self.user_id, role == Role::Lane) {
             (Some(me), true) => self.carries_on_from(&task, me).await,
             _ => None,
         };
@@ -2609,19 +2561,7 @@ impl RunCtx {
             return Ok(None);
         };
         let dir = &self.agent.code_dir;
-        /* A chain's next task carries on in the last one's worktree, when it is there (COPL-189). */
-        let carried = match &after {
-            Some(after) => match workspace::continue_from(dir, &src.remote, &src.dir, key, &task.title, after).await {
-                Ok(ws) => ws,
-                Err(e) => {
-                    tracing::warn!(task = %key, "carrying on in {after}'s worktree: {e:#}; starting a new one");
-                    None
-                }
-            },
-            None => None,
-        };
         let ws = match role {
-            Role::Worker if carried.is_some() => carried.expect("carried"),
             Role::Worker => workspace::realize(dir, &src.remote, &src.dir, key, &task.title).await?,
             Role::Lead => workspace::view(dir, &src.remote, &src.dir, key).await?,
             Role::Lane => self.lane_workspace(dir, &src.remote, &src.dir, key, after.as_deref()).await?,
@@ -2833,7 +2773,6 @@ mod tests {
             code_dir: "/tmp/copland-code".into(),
             max_runs: 10,
             account: None,
-            resume_chains: false,
         }
     }
 

@@ -28,9 +28,6 @@
 //! # Optional: the runtime account its runs count against (COPL-232); read off the runtime's
 //! # login when left out (account.rs).
 //! account = "work"
-//! # Optional, off by default: a task waiting on one of the agent's own carries on in its
-//! # worktree and, with Claude Code, its session (chain.rs, COPL-189).
-//! resume_chains = false
 //! ```
 //!
 //! `code_dir = "~/copland"` (top level, optional) is where repos are cloned and tasks'
@@ -148,9 +145,6 @@ pub struct AgentConfig {
     /// The runtime account its runs count against, as `account =` names it; None reads it off the
     /// runtime's login (`account::Account::of`).
     pub account: Option<String>,
-    /// A task that waits on one of the agent's own closed tasks, on the same repo, carries on where
-    /// that one left off: in its worktree, and with Claude Code in its session (`chain.rs`, COPL-189).
-    pub resume_chains: bool,
 }
 
 #[derive(Deserialize)]
@@ -190,6 +184,7 @@ struct RawAgent {
     runtime: Option<String>,
     max_runs: Option<usize>,
     account: Option<String>,
+    /// Gone (COPL-190): still read, so a config that has it keeps loading, and warned about.
     resume_chains: Option<bool>,
 }
 
@@ -355,6 +350,9 @@ impl Config {
                     "{at}: command has no {MCP_CONFIG}, so the runtime will not be connected through the run"
                 );
             }
+            if a.resume_chains.is_some() {
+                tracing::warn!("{at}: resume_chains is gone (COPL-190) and does nothing; remove it from the config");
+            }
             let workdir = expand_home(&a.workdir);
             if !workdir.is_dir() {
                 bail!("{at}: workdir {} is not a directory", workdir.display());
@@ -400,7 +398,6 @@ impl Config {
                 code_dir: code_dir.clone(),
                 max_runs,
                 account,
-                resume_chains: a.resume_chains.unwrap_or(false),
             });
         }
         let owner = match (raw.owner_token, raw.owner_token_file) {
@@ -565,7 +562,6 @@ mod tests {
         let plain = parse(&base).unwrap();
         let a = &plain.agents[0];
         assert_eq!(a.max_runs, DEFAULT_MAX_RUNS);
-        assert!(!a.resume_chains, "chains start cold unless asked");
         assert!(a.code_command.is_none() && a.writable.is_empty());
         assert_eq!(a.code_dir, expand_home(DEFAULT_CODE_DIR));
         assert_eq!(plain.min_free_gb, DEFAULT_MIN_FREE_GB);
@@ -580,7 +576,6 @@ mod tests {
         );
         assert_eq!(a.writable, vec![PathBuf::from("/s")]);
         assert_eq!((a.max_runs, a.code_dir.clone()), (3, PathBuf::from("/c")));
-        assert!(a.resume_chains);
         assert_eq!(coding.min_free_gb, 5);
         assert!(parse(&format!("{base}max_runs=0\n")).is_err());
         assert!(parse(&format!("{base}max_runs=51\n")).is_err());

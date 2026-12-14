@@ -220,8 +220,8 @@ export interface ReadyTask {
 
 /**
  * GET /api/tasks/:id/dependents: an open task that depends on it (routes/tasks.ts
- * getDependents), the parts the daemon reads to keep a closed task's worktree for
- * the task carrying on in it (COPL-189, COPL-212).
+ * getDependents), the parts the daemon reads to keep a closed story's worktree for
+ * the story carrying on in it (COPL-244, COPL-212).
  */
 export interface Dependent {
   id: string;

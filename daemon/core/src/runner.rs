@@ -14,7 +14,6 @@ use tokio::sync::watch;
 use tokio::time::{Instant, interval_at, timeout};
 
 use crate::api::{Api, Backoff, Run};
-use crate::chain;
 use crate::config::{AgentConfig, Secret, fill_command};
 use crate::guard::Message;
 use crate::limit::{self, OutOfUsage};
@@ -253,16 +252,8 @@ pub fn prompt(
                 only = only(task_key),
             ),
             Some(ws) => format!(
-                "You are @{handle} working on {task_key}, in a git worktree of {repo} on the branch {branch} (from {target} at {base}).{chain}{handoff} Read it with get_task, and work as the copland guide says, including its Code section on finishing coding work.{integrate} When you stop, leave the task in the right stage. {TURN} {only}",
+                "You are @{handle} working on {task_key}, in a git worktree of {repo} on the branch {branch} (from {target} at {base}).{handoff} Read it with get_task, and work as the copland guide says, including its Code section on finishing coding work.{integrate} When you stop, leave the task in the right stage. {TURN} {only}",
                 handoff = carried_on(task_key, ws.handoff.as_ref()),
-                chain = match &ws.after {
-                    /* COPL-189: carried on from the task before it, which is not this one. */
-                    Some(after) => format!(
-                        " {task_key} is a new task, which waited on {after}. This worktree was {after}'s, kept so what it built is still there, and is now on a new branch from {target} as it is today: main has moved since {after}'s work, which is in it now along with whatever else landed.",
-                        target = ws.target,
-                    ),
-                    None => String::new(),
-                },
                 repo = ws.repo,
                 branch = ws.branch,
                 target = ws.target,
@@ -354,8 +345,6 @@ pub struct Ended {
     pub usage: Option<Usage>,
     /// It exited saying its account is out of usage (COPL-195): the account's trouble, not the task's.
     pub out_of_usage: Option<OutOfUsage>,
-    /// The session its result said it ran in (COPL-189).
-    pub session: Option<String>,
 }
 
 impl Ended {
@@ -498,9 +487,6 @@ pub struct Launch<'a> {
     pub runtime_dir: &'a Path,
     /// A coding task's workspace: the run uses `code_command`, sandboxed, in the worktree.
     pub workspace: Option<&'a Workspace>,
-    /// The session a chain's next task carries on in (COPL-189, `chain.rs`): a worker's Claude Code
-    /// run, with the agent's `resume_chains`, starts with `--resume` and it.
-    pub resume: Option<&'a str>,
     /// How its last files report is asked again while Copland is down (COPL-148).
     pub last_word: Backoff,
 }
@@ -544,7 +530,6 @@ async fn run_until(
     let mut header = None;
     let mut result = None;
     let exit = supervise(launch, shutdown, cancel, limits, &mut header, &mut result).await;
-    let (usage, session) = result.map_or((None, None), |(u, s)| (Some(u), s));
     /* Silent: nothing after the header, or no header at all (it never got that far). */
     let silent = header.is_none_or(|len| fs::metadata(&log).map_or(true, |m| m.len() <= len));
     /* A runtime that died saying it is out of usage said so last: read the end of what it wrote. */
@@ -556,9 +541,8 @@ async fn run_until(
         exit,
         took: started.elapsed(),
         silent,
-        usage,
+        usage: result,
         out_of_usage,
-        session,
     };
     let footer = (|| -> Result<()> {
         private_dir(log.parent().expect("log path has a parent"))?;
@@ -589,14 +573,14 @@ fn tail(log: &Path, from: u64) -> String {
 
 /// Start the runtime and wait for it, as `run` says. `header` is set to the log's length once
 /// the daemon's header is in it, so what the runtime wrote after can be told from nothing, and
-/// `result` to what its result line said it cost and the session it ran in (`copy_stdout`).
+/// `result` to what its result line said it cost (`copy_stdout`).
 async fn supervise(
     launch: Launch<'_>,
     mut shutdown: watch::Receiver<bool>,
     cancel: impl std::future::Future<Output = ()>,
     limits: Limits,
     header: &mut Option<u64>,
-    result: &mut Option<(Usage, Option<String>)>,
+    result: &mut Option<Usage>,
 ) -> Exit {
     let ceiling = limits.ceiling;
     let Launch {
@@ -612,7 +596,6 @@ async fn supervise(
         state_dir,
         runtime_dir,
         workspace,
-        resume,
         last_word,
     } = launch;
 
@@ -633,23 +616,9 @@ async fn supervise(
         Err(e) => return Exit::SpawnFailed(format!("{e:#}")),
     };
 
-    /* A worker's Claude Code run with resume_chains keeps its session for the next task of its
-    chain, and resumes the last one's when it is that next task (COPL-189). */
-    let chained = match (workspace, &agent.code_command) {
-        (Some(ws), Some(code)) if agent.resume_chains && !ws.read_only && !ws.lane && chain::resumable(code) => {
-            Some(chain::argv(code, resume))
-        }
-        _ => None,
-    };
-    let resumed = chained.is_some() && resume.is_some();
     /* A lane carrying on from a handoff says so in its usage (COPL-241, COPL-244). */
     let from_handoff = workspace.and_then(|ws| ws.handoff.as_ref()).is_some_and(|h| h.text.is_some());
-    let mut text = prompt(handle, task_key, brief, workspace, messages);
-    if let (true, Some(after)) = (resumed, workspace.and_then(|ws| ws.after.as_deref())) {
-        text.push_str(&format!(
-            " The conversation before this prompt is {after}'s run, resumed: {after} is closed. {task_key} is new work, so go by what get_task says of it, not by what you remember of {after}."
-        ));
-    }
+    let text = prompt(handle, task_key, brief, workspace, messages);
     /* A worker's build output, shared with the repo's other worktrees; there before the sandbox binds it. */
     let build = match (workspace, &agent.code_command) {
         (Some(ws), Some(_)) if !ws.read_only => match workspace::build_dir(&agent.code_dir, &ws.repo)
@@ -663,7 +632,6 @@ async fn supervise(
     /* A coding task: its own command, in its worktree, inside the sandbox. */
     let (argv, cwd, sandboxed) = match (workspace, &agent.code_command) {
         (Some(ws), Some(code)) => {
-            let code = chained.as_ref().unwrap_or(code);
             let backend = sandbox::of(agent);
             /* A lead reads the repo; a worker writes its worktree, its commits land in the clone's .git,
             and what it builds in the repo's shared build dir (COPL-187). */
@@ -878,10 +846,9 @@ async fn supervise(
         let abort = copier.abort_handle();
         match timeout(DRAIN, copier).await {
             Ok(Ok(r)) => {
-                *result = r.map(|(mut u, session)| {
-                    u.resumed = resumed;
+                *result = r.map(|mut u| {
                     u.from_handoff = from_handoff;
-                    (u, session)
+                    u
                 })
             }
             Ok(Err(e)) => tracing::warn!(run = %short(run_id), "reading the runtime's output: {e}"),
@@ -960,8 +927,8 @@ fn lane_task<'a>(run: &'a Run, story: &str, messages: &[String]) -> Option<&'a s
 
 /// The runtime's stdout into the run log as it comes, a line at a time: its result line
 /// (`usage::read_line`) as the text it stands for and a `# usage:` line, everything else as it
-/// is. Returns the usage the result line said, when there was one, and the session it named.
-async fn copy_stdout(out: tokio::process::ChildStdout, mut log: File) -> Option<(Usage, Option<String>)> {
+/// is. Returns the usage the result line said, when there was one.
+async fn copy_stdout(out: tokio::process::ChildStdout, mut log: File) -> Option<Usage> {
     use tokio::io::AsyncBufReadExt;
     let mut reader = tokio::io::BufReader::new(out);
     let mut line = Vec::new();
@@ -975,7 +942,7 @@ async fn copy_stdout(out: tokio::process::ChildStdout, mut log: File) -> Option<
         let written = match std::str::from_utf8(&line).ok().and_then(usage::read_line) {
             Some(r) => {
                 let w = writeln!(log, "{}\n# usage: {}", r.text.trim_end(), r.usage.line());
-                usage = Some((r.usage, r.session));
+                usage = Some(r.usage);
                 w
             }
             None => log.write_all(&line),
@@ -1179,23 +1146,6 @@ mod tests {
             &[],
         );
         assert!(plain.contains("fast-forwarding main, then move the task to done"));
-        /* A chain's next task (COPL-189) is told it is new, what came before, and that main moved. */
-        let chained = prompt(
-            "me/dev",
-            "COPL-9",
-            Brief::Work,
-            Some(&Workspace {
-                after: Some("COPL-8".into()),
-                handoff: None,
-                ..ws.clone()
-            }),
-            &[],
-        );
-        assert!(
-            chained.contains("COPL-9 is a new task, which waited on COPL-8."),
-            "{chained}"
-        );
-        assert!(chained.contains("main has moved since COPL-8's work"), "{chained}");
         assert!(!code.contains("waited on"));
         let p = prompt_for("me/dev", "COPL-9", Brief::Work);
         assert!(p.starts_with("You are @me/dev working on COPL-9."));
@@ -1527,7 +1477,6 @@ mod tests {
             code_dir: "/tmp/copland-code".into(),
             max_runs: 10,
             account: None,
-            resume_chains: false,
         };
         let api = Api::new(&agent.url).unwrap();
         let (_tx, shutdown) = watch::channel(false);
@@ -1546,7 +1495,6 @@ mod tests {
                 state_dir: &scratch,
                 runtime_dir: &scratch,
                 workspace: None,
-                resume: None,
                 last_word: Backoff::LAST_WORD,
             },
             shutdown,
@@ -1589,8 +1537,7 @@ mod tests {
                 code_dir: "/tmp/copland-code".into(),
                 max_runs: 10,
                 account: None,
-                resume_chains: false,
-            };
+                };
             let api = Api::new(&url).unwrap();
             let (_tx, shutdown) = watch::channel(false);
             let started = std::time::Instant::now();
@@ -1608,8 +1555,7 @@ mod tests {
                     state_dir: &scratch,
                     runtime_dir: &scratch,
                     workspace: None,
-                    resume: None,
-                    last_word: Backoff::LAST_WORD,
+                        last_word: Backoff::LAST_WORD,
                 },
                 shutdown,
                 std::future::pending(),
@@ -1693,8 +1639,7 @@ mod tests {
                 code_dir: "/tmp/copland-code".into(),
                 max_runs: 10,
                 account: None,
-                resume_chains: false,
-            };
+                };
             let api = Api::new(&url).unwrap();
             let (_tx, shutdown) = watch::channel(false);
             let started = std::time::Instant::now();
@@ -1712,8 +1657,7 @@ mod tests {
                     state_dir: &scratch,
                     runtime_dir: &scratch,
                     workspace: Some(&ws),
-                    resume: None,
-                    last_word: Backoff::LAST_WORD,
+                        last_word: Backoff::LAST_WORD,
                 },
                 shutdown,
                 std::future::pending(),
@@ -1786,8 +1730,7 @@ mod tests {
                 code_dir: "/tmp/copland-code".into(),
                 max_runs: 10,
                 account: None,
-                resume_chains: false,
-            };
+                };
             let api = Api::new(&url).unwrap();
             let (_tx, shutdown) = watch::channel(false);
             let ended = run_until(
@@ -1804,8 +1747,7 @@ mod tests {
                     state_dir: &scratch,
                     runtime_dir: &scratch,
                     workspace: Some(&ws),
-                    resume: None,
-                    last_word: Backoff::LAST_WORD,
+                        last_word: Backoff::LAST_WORD,
                 },
                 shutdown,
                 std::future::pending(),
@@ -1840,7 +1782,6 @@ mod tests {
             code_dir: "/tmp/copland-code".into(),
             max_runs: 10,
             account: None,
-            resume_chains: false,
         };
         let api = Api::new(&agent.url).unwrap();
         let (_tx, shutdown) = watch::channel(false);
@@ -1859,7 +1800,6 @@ mod tests {
                 state_dir: &scratch,
                 runtime_dir: &scratch,
                 workspace: None,
-                resume: None,
                 last_word: Backoff::LAST_WORD,
             },
             shutdown,
@@ -1888,7 +1828,6 @@ mod tests {
             code_dir: "/tmp/copland-code".into(),
             max_runs: 10,
             account: None,
-            resume_chains: false,
         };
         let api = Api::new(&agent.url).unwrap();
         let (_tx, shutdown) = watch::channel(false);
@@ -1907,7 +1846,6 @@ mod tests {
                 state_dir: &scratch,
                 runtime_dir: &scratch,
                 workspace: None,
-                resume: None,
                 last_word: Backoff::LAST_WORD,
             },
             shutdown,
@@ -1920,23 +1858,17 @@ mod tests {
         (ended, log)
     }
 
-    /// A worker's coding run builds into the repo's shared build dir (COPL-187): it is made, named
-    /// in `CARGO_TARGET_DIR` and writable inside the sandbox. Skipped where the sandbox doesn't work.
-    /// A chain's next task (COPL-189): with resume_chains, a worker's Claude Code run keeps its
-    /// session and resumes the one it is given, is told so, says so in its usage, and hands back
-    /// the session it ended in. Run through the sandbox with a `claude` that prints what it got.
+    /// COPL-244: a run whose workspace came with a handoff says so in its usage; one whose story
+    /// left none doesn't. Either way Claude Code starts fresh and keeps no session (COPL-190). Run
+    /// through the sandbox with a `claude` that prints what it got.
     #[tokio::test]
-    async fn a_chained_run_resumes_the_last_tasks_session() {
+    async fn a_run_from_a_handoff_says_so_and_starts_fresh() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .unwrap()
             .join("target")
-            .join(format!("copland-chain-{}", std::process::id()));
-        let ws = Workspace {
-            after: Some("COPL-8".into()),
-            handoff: None,
-            ..worktree(&root.join("work"))
-        };
+            .join(format!("copland-handoff-{}", std::process::id()));
+        let ws = worktree(&root.join("work"));
         let bin = root.join("bin");
         fs::create_dir_all(&bin).unwrap();
         let claude = bin.join("claude");
@@ -1963,7 +1895,6 @@ mod tests {
             code_dir: root.join("code"),
             max_runs: 10,
             account: None,
-            resume_chains: true,
         };
         if let Err(said) = sandbox::of(&agent).probe() {
             eprintln!("the sandbox doesn't work here; skipping: {said}");
@@ -1972,7 +1903,7 @@ mod tests {
         }
         let api = Api::new(&agent.url).unwrap();
         let scratch = root.join("state");
-        let run = |resume: Option<&'static str>, ws: Workspace| {
+        let run = |ws: Workspace| {
             let (api, agent, scratch) = (&api, &agent, &scratch);
             async move {
                 let (_tx, shutdown) = watch::channel(false);
@@ -1990,7 +1921,6 @@ mod tests {
                         state_dir: scratch,
                         runtime_dir: scratch,
                         workspace: Some(&ws),
-                        resume,
                         last_word: Backoff {
                             first: Duration::from_millis(1),
                             most: Duration::from_millis(1),
@@ -2006,9 +1936,6 @@ mod tests {
                 (ended, args)
             }
         };
-        let (resumed, args) = run(Some("s-1"), ws.clone()).await;
-        let (cold, cold_args) = run(None, ws.clone()).await;
-        /* COPL-244: a run whose workspace came with a handoff says so in its usage; one whose story left none doesn't. */
         let handoff = |text: Option<&str>| Workspace {
             handoff: Some(crate::chain::Handoff {
                 from: "COPL-8".into(),
@@ -2016,26 +1943,21 @@ mod tests {
             }),
             ..ws.clone()
         };
-        let (handed, _) = run(None, handoff(Some("## Handoff\nall done"))).await;
-        let (none, _) = run(None, handoff(None)).await;
+        let (handed, args) = run(handoff(Some("## Handoff\nall done"))).await;
+        let (none, _) = run(handoff(None)).await;
+        let (cold, _) = run(ws.clone()).await;
         let _ = fs::remove_dir_all(&root);
-        assert!(handed.usage.as_ref().is_some_and(|u| u.from_handoff && !u.resumed));
+        assert_eq!(handed.exit, Exit::Code(0));
+        assert!(handed.usage.as_ref().is_some_and(|u| u.from_handoff));
         assert!(none.usage.as_ref().is_some_and(|u| !u.from_handoff));
-        assert_eq!(resumed.exit, Exit::Code(0));
+        assert!(cold.usage.as_ref().is_some_and(|u| !u.from_handoff));
         let args: Vec<&str> = args.lines().collect();
-        assert_eq!(args[..2], ["--resume", "s-1"]);
-        assert!(!args.contains(&"--no-session-persistence"), "{args:?}");
-        assert!(args[3].contains("is a new task, which waited on COPL-8"), "{}", args[3]);
-        assert!(args[3].contains("COPL-8's run, resumed"), "{}", args[3]);
-        assert!(resumed.usage.as_ref().is_some_and(|u| u.resumed));
-        assert_eq!(resumed.session.as_deref(), Some("s-2"));
-        /* Nothing to resume: the session is still kept, and the run is no resumed one. */
-        assert!(!cold_args.contains("--resume") && !cold_args.contains("--no-session-persistence"));
-        assert!(!cold_args.contains("resumed"));
-        assert!(cold.usage.as_ref().is_some_and(|u| !u.resumed && !u.from_handoff));
-        assert_eq!(cold.session.as_deref(), Some("s-2"));
+        assert!(!args.contains(&"--resume"), "{args:?}");
+        assert!(args.contains(&"--no-session-persistence"), "{args:?}");
     }
 
+    /// A worker's coding run builds into the repo's shared build dir (COPL-187): it is made, named
+    /// in `CARGO_TARGET_DIR` and writable inside the sandbox. Skipped where the sandbox doesn't work.
     #[tokio::test]
     async fn a_worker_builds_into_the_repos_shared_dir() {
         /* Not under /tmp: bubblewrap gives every run an empty /tmp of its own. */
@@ -2063,7 +1985,6 @@ mod tests {
             code_dir: code_dir.clone(),
             max_runs: 10,
             account: None,
-            resume_chains: false,
         };
         if let Err(said) = sandbox::of(&agent).probe() {
             eprintln!("the sandbox doesn't work here; skipping: {said}");
@@ -2087,7 +2008,6 @@ mod tests {
                 state_dir: &scratch,
                 runtime_dir: &scratch,
                 workspace: Some(&ws),
-                resume: None,
                 /* Nothing answers at that url: give up on the last files report at once. */
                 last_word: Backoff {
                     first: Duration::from_millis(1),
@@ -2274,7 +2194,6 @@ mod tests {
             code_dir: root.join("code"),
             max_runs: 10,
             account: None,
-            resume_chains: false,
         };
         if let Err(said) = sandbox::of(&agent).probe() {
             eprintln!("the sandbox doesn't work here; skipping: {said}");
@@ -2299,7 +2218,6 @@ mod tests {
                 state_dir: &scratch,
                 runtime_dir: &scratch,
                 workspace: Some(&ws),
-                resume: None,
                 last_word: Backoff {
                     first: Duration::from_millis(1),
                     most: Duration::from_millis(1),
@@ -2458,7 +2376,6 @@ mod tests {
             silent: true,
             usage: None,
             out_of_usage: None,
-            session: None,
         };
         assert_eq!(ended(Exit::Code(1)).reason(), "exit 1 after 3.8s");
         assert_eq!(ended(Exit::Signal(9)).reason(), "signal 9 after 3.8s");
