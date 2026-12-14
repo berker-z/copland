@@ -13,11 +13,15 @@
 
 import { d1, sqlite } from "./worker.ts";
 import type { Drift } from "../src/domain/github.ts";
+import type { Comment, Viewer } from "../src/domain/types.ts";
 
 const { DRIFT_HEAVY, driftNotice, driftStatus } = await import("../src/domain/github.ts");
 const { Changes } = await import("../src/worker/live.ts");
 const { noticeDrift, openPulls, pullRows } = await import("../src/worker/drift.ts");
 const { upsertCode } = await import("../src/worker/routes/github.ts");
+const { getComments, patchComment } = await import("../src/worker/routes/comments.ts");
+const { participantsOf } = await import("../src/worker/repo/inbox.ts");
+const person = (id: string): Viewer => ({ user: { id, kind: "person", email: `${id}@x.test`, handle: id, avatar: null, isAdmin: false, ownerId: null } });
 
 const cases: Array<[string, boolean]> = [];
 const t = (name: string, pass: boolean) => cases.push([name, pass]);
@@ -50,15 +54,15 @@ t("crossing into heavy says it", driftNotice(drift({ overlap: ["a.ts", "b.ts"] }
 /* The notice, for real. */
 const db = sqlite();
 db.exec(`
-  INSERT INTO users (id, email, handle) VALUES ('sam', 'sam@x.test', 'sam');
+  INSERT INTO users (id, email, handle) VALUES ('sam', 'sam@x.test', 'sam'), ('pat', 'pat@x.test', 'pat'), ('con', 'con@x.test', 'con');
   INSERT INTO users (id, email, handle, kind, owner_id) VALUES ('dev', 'dev@agents.invalid', 'sam/dev', 'agent', 'sam');
   INSERT INTO agents (user_id, name, work_from) VALUES ('dev', 'dev', 'owner');
   INSERT INTO boards (id, name, key, created_by) VALUES ('b1', 'B', 'BB', 'sam');
-  INSERT INTO board_members (board_id, user_id, role) VALUES ('b1', 'sam', 'owner'), ('b1', 'dev', 'editor');
+  INSERT INTO board_members (board_id, user_id, role) VALUES ('b1', 'sam', 'owner'), ('b1', 'dev', 'editor'), ('b1', 'pat', 'editor'), ('b1', 'con', 'editor');
   INSERT INTO stages (id, board_id, name, position, category) VALUES ('doing', 'b1', 'doing', 0, 'active');
   INSERT INTO tasks (id, board_id, number, title, stage_id, created_by) VALUES ('t1', 'b1', 1, 'T', 'doing', 'sam');
-  INSERT INTO task_assignees (task_id, user_id) VALUES ('t1', 'dev');
-  INSERT INTO board_repos (id, board_id, repo, connected_by, created_at) VALUES ('r1', 'b1', 'sam/x', 'sam', '2026-10-26T00:00:00Z');
+  INSERT INTO task_assignees (task_id, user_id) VALUES ('t1', 'dev'), ('t1', 'pat');
+  INSERT INTO board_repos (id, board_id, repo, connected_by, created_at) VALUES ('r1', 'b1', 'sam/x', 'con', '2026-10-26T00:00:00Z');
   INSERT INTO task_code (id, task_id, repo_id, kind, name, url, state, ref, head_sha, updated_at)
     VALUES ('c1', 't1', 'r1', 'pull', '7', 'https://github.com/sam/x/pull/7', 'open', 'closes', 'h', '2026-10-26T00:00:00Z');
 `);
@@ -75,9 +79,21 @@ await measure(drift({ overlap: ["a.ts"] }));
 t("light drift posts nothing", comments() === 0);
 await measure(drift({ overlap: heavy }));
 t("heavy drift posts one comment", comments() === 1);
-t("it comes via GitHub, as whoever connected the repo", count(`SELECT count(*) AS n FROM comments WHERE author_id = 'sam'`) === 1
+t("it is Copland's drift notice, via GitHub", count(`SELECT count(*) AS n FROM comments WHERE kind = 'drift'`) === 1
   && count(`SELECT count(*) AS n FROM inbox_items WHERE via = 'GitHub'`) === 1);
 t("it reaches the agent assignee's inbox", count(`SELECT count(*) AS n FROM inbox_items WHERE user_id = 'dev' AND task_id = 't1' AND read_at IS NULL`) === 1);
+t("and nobody else's: not a person assignee, the creator or whoever connected the repo",
+  count(`SELECT count(*) AS n FROM inbox_items WHERE user_id IN ('pat', 'sam', 'con')`) === 0);
+const thread = (await (await getComments(env, person("sam"), "t1")).json()) as Comment[];
+t("the thread shows it as copland's, folded as a drift notice", (() => {
+  const c = thread[0];
+  return c.kind === "drift" && c.authorHandle === "copland" && c.authorAvatar === null;
+})());
+t("whoever connected the repo doesn't take part in the task through it", !(await participantsOf(env.DB, "t1")).includes("con"));
+t("nobody's history shows them commenting", count(`SELECT count(*) AS n FROM events WHERE kind = 'comment.added'`) === 0);
+t("whoever connected the repo can't edit it as theirs", await patchComment(
+  new Request("https://x.test/", { method: "PATCH", body: JSON.stringify({ text: "mine now" }) }), env, person("con"), thread[0].id, new Changes(),
+).then(() => false, () => true));
 t("heavy drift doesn't make the task review first", count(`SELECT review_first AS n FROM tasks WHERE id = 't1'`) === 0);
 await measure(drift({ overlap: heavy, main: "n".repeat(40) }));
 t("main moving elsewhere says nothing more", comments() === 1);

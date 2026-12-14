@@ -484,7 +484,19 @@ export interface Comment {
   attachments: CommentAttachment[];
   createdAt: string;
   editedAt: string | null;
+  /**
+   * What it is (COPL-275): a person's or agent's comment; a run's handoff
+   * (first line HANDOFF_MARKER), which reached no inbox; or Copland's drift
+   * notice, which reached only the task's agent assignees. The thread folds
+   * the last two away. A drift notice's author is "copland", whoever
+   * connected the repo.
+   */
+  kind: CommentKind;
+  /** The run that wrote it, short ("8f31"), when one did. */
+  run: string | null;
 }
+
+export type CommentKind = "comment" | "handoff" | "drift";
 
 /** An image on a comment; url is the authenticated /api/attachments/<key>. */
 export interface CommentAttachment {

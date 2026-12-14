@@ -313,6 +313,12 @@ docs/DESIGN.md under Touch.
   takes `attachments: [key]`, the thread shows them as thumbnails that open
   full size, the comment box takes them by paste, drop or picker, and
   `get_task` shows them
+- Quiet threads (COPL-275): the guide and `INSTRUCTIONS` keep comments to
+  people to two or three lines, what they need first. A handoff (first
+  line `## Handoff`) reaches no inbox, mentions included; Copland's drift
+  notice (comments `kind = 'drift'`, migration 0050) reaches only the
+  task's agent assignees and shows as copland's. The thread folds both to
+  one line ("handoff from run 8f31"), and `get_task` marks them by `kind`
 - Agents attach screenshots (COPL-119): `comment_on_task` takes
   `images: [{ name, data }]`, PNG or JPEG as base64, sniffed from the bytes,
   5 MB each, and uploads them in-process before posting

@@ -153,6 +153,19 @@ t("and their objects", !files.objects.has(a) && !files.objects.has(b));
 t("and nobody else's", files.objects.has(good) && files.objects.has(raced));
 t("board members hear about each write", notified.length >= 4 && notified.every((ids) => ids.includes("sam") && ids.includes("ada")));
 
+/* Handoffs reach nobody (COPL-275): the next run reads the thread, people's inboxes stay clear. */
+const inboxFor = (comment: string) => count(`SELECT count(*) AS n FROM inbox_items WHERE comment_id = '${comment}'`);
+const newest = async (by: Viewer, text: string) => ((await (await postComment(req({ text }), env, by, "t1", changes)).json()) as Comment[]).at(-1)!;
+const plain = await newest(ada, "a plain one");
+t("a plain comment reaches the task's participants", inboxFor(plain.id) === 1 && plain.kind === "comment" && plain.run === null);
+const handoff = await newest(ada, "## Handoff\n\n**What changed:** a lot, @sam");
+t("a handoff reaches no inbox, a mention in it included", inboxFor(handoff.id) === 0 && count(`SELECT count(*) AS n FROM comment_mentions WHERE comment_id = '${handoff.id}'`) === 0);
+t("the thread says it is a handoff", handoff.kind === "handoff");
+t("the marker with spaces around it is still a handoff", (await newest(ada, "  ## Handoff  \nmore")).kind === "handoff");
+t("the marker further down is not", (await newest(ada, "see\n## Handoff")).kind === "comment");
+await patchComment(new Request("https://x.test/", { method: "PATCH", body: JSON.stringify({ text: "## Handoff\n\nnow naming @sam" }) }), env, ada, handoff.id, changes);
+t("naming someone in an edit of a handoff tells nobody either", inboxFor(handoff.id) === 0);
+
 
 /* comment_on_task's images (COPL-119): the field, then the tool through
    handleMcp, its in-process calls built by apiRequest (what the Worker's

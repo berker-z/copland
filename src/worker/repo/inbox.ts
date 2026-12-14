@@ -49,7 +49,7 @@ export async function participantsOf(db: D1Database, taskId: string): Promise<st
       `SELECT p.user_id FROM (
            SELECT created_by AS user_id FROM tasks WHERE id = ?1
            UNION SELECT user_id FROM task_assignees WHERE task_id = ?1
-           UNION SELECT author_id FROM comments WHERE task_id = ?1
+           UNION SELECT author_id FROM comments WHERE task_id = ?1 AND kind IS NULL
            UNION SELECT m.user_id FROM comment_mentions m JOIN comments c ON c.id = m.comment_id WHERE c.task_id = ?1
          ) p
          JOIN tasks t ON t.id = ?1
