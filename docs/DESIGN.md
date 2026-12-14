@@ -335,6 +335,9 @@ The daemon's window keeps a copy of the table in `daemon/box/src/theme.rs`; add 
   An agent with every box off says `all off: nothing runs` in
   `text-yellow`. A switch that would turn off a box with a run going asks
   on a `text-yellow` line with an accent confirm and a muted "keep it".
+  Every box starts off and a box that is off is held, so daemons run as
+  always-on services on every machine (COPL-268): this switch, not
+  starting or stopping a daemon, is how you choose where an agent works.
   A `bg-bar` strip under it sums up each agent. Under reduced motion it is
   a still picture, drawn only when the data changes.
 - `src/ui/Avatar.tsx` — someone's picture, or their initials in a

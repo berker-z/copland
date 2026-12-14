@@ -59,10 +59,13 @@ in
       default = false;
       example = true;
       description = ''
-        Start the daemon at login (`WantedBy=default.target`). For a server
-        or a headless machine; with `loginctl enable-linger` it starts at boot
-        and keeps running with nobody logged in, and quitting the tray leaves
-        it running. Off, the unit is installed and started by hand: the
+        Start the daemon at login (`WantedBy=default.target`). The way to run
+        it on every machine, workstations included: every box is off until
+        its owner turns it on in Copland, and a box that is off starts
+        nothing, so which machine works is chosen there (COPL-262). With
+        `loginctl enable-linger` it starts at boot and keeps running with
+        nobody logged in, and quitting the tray leaves it running. Off, the
+        unit is installed and started by hand: the
         "Copland Daemon" launcher, `copland-daemon start` or `systemctl --user
         start copland-daemon`, and the box. Then the daemon goes with the
         tray: the tray's Quit Copland stops both, and so does the tray going
