@@ -1660,6 +1660,7 @@ mod tests {
                 task: task.clone(),
                 since: *since,
                 worktree: None,
+                step: None,
             });
         }
         a.phase = phase;

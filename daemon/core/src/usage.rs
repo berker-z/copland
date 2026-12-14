@@ -1,12 +1,12 @@
 //! What a run cost (COPL-71), read from what its runtime printed: Claude Code's
-//! `--output-format json` result, one line of JSON at the end of its stdout
-//! (`Runtime::command` asks for it). The runner hands each line of the
-//! runtime's stdout to `read_line`: the result goes to the run log as the
-//! text Claude Code would have printed without the flag and a line of usage,
-//! so the log reads as it did, and the usage goes to Copland with the run's
-//! finish (`usage` in `POST /api/runs/:id/finish`, `runUsage` in
-//! `src/domain/runs.ts`). Codex reports usage only in `codex exec --json`'s
-//! event stream, which would make its log unreadable; its runs send none yet.
+//! result, one line of JSON at the end of its stdout, the same with
+//! `--output-format json` and as the last event of `stream-json` (COPL-279,
+//! `stream.rs`). The runner hands each line of the runtime's stdout to
+//! `stream::Reader`, which reads the result here: it goes to the run log as
+//! the text Claude Code would have printed without the flag and a line of
+//! usage, and the usage goes to Copland with the run's finish (`usage` in
+//! `POST /api/runs/:id/finish`, `runUsage` in `src/domain/runs.ts`). Codex's
+//! usage is what its `exec --json` turns said, summed by `stream::Reader`.
 
 use serde::Serialize;
 use serde_json::Value;

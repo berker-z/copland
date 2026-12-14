@@ -104,6 +104,8 @@ pub struct ActiveRun {
     pub since: SystemTime,
     /// Where it works, once its worktree (or a lead's view of the repo) is made; None in `workdir`.
     pub worktree: Option<PathBuf>,
+    /// What it is doing now (COPL-279): its newest step in a line ("edit src/x.ts") and when.
+    pub step: Option<(String, SystemTime)>,
 }
 
 #[derive(Debug, Clone)]
@@ -132,8 +134,16 @@ impl AgentState {
             task: task.to_string(),
             since: SystemTime::now(),
             worktree: None,
+            step: None,
         });
         self.sync_phase();
+    }
+
+    /// A run going took a step (COPL-279).
+    pub fn run_step(&mut self, run: &str, line: String, at: SystemTime) {
+        if let Some(r) = self.runs.iter_mut().find(|r| r.run == run) {
+            r.step = Some((line, at));
+        }
     }
 
     /// A run going has its worktree.

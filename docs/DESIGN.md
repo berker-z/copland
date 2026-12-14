@@ -313,7 +313,8 @@ The daemon's window keeps a copy of the table in `daemon/box/src/theme.rs`; add 
   name, a `text-yellow` ● (`text-red` when it looks stuck), the task, the
   box in `text-faint`, the elapsed time, then the current step and how
   long ago in `text-muted` (`text-red` when stuck, cut to 28 characters),
-  and the cost so far in `text-faint`.
+  and the cost so far in `text-faint` (the tokens so far while a run says
+  no cost, as Claude Code does until it ends).
 - `src/features/wired/`: the /wired pane, the one place the app draws
   pixel art. `scene.ts` draws on a canvas in logo pixels (LogoMark's
   16-unit grid: the same rectangles, a 2×2 lamp on each head) and the

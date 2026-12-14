@@ -211,6 +211,8 @@ mod tests {
             kind: "task".into(),
             since: "2026-10-27T10:00:00Z".into(),
             worktree: None,
+            step: None,
+            step_at: None,
         }];
         tray.show(&Seen {
             status: Some(Status {

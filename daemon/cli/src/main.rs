@@ -3,7 +3,7 @@
 //! `--install-service` runs it as a systemd or launchd service (`--autostart`: at login too),
 //! `start` and `stop` start and stop it by hand (the launcher's), `status` asks the one running,
 //! `hold` and `release` hold one of its agents on this machine and let it go, `reload` has it read
-//! its config again (as SIGHUP does).
+//! its config again (as SIGHUP does), `tail` follows a run's log.
 
 mod setup;
 
@@ -94,6 +94,16 @@ enum Command {
     /// each after its runs. Prints what changed. A config that doesn't load changes nothing and
     /// exits 1. Exits 3 when no daemon is running the config.
     Reload,
+    /// Follow a run's log on this machine as it is written, a line a step ("[12:03:04] edit
+    /// src/x.ts"), until the run ends or you interrupt it. The run is named by its task's key (its
+    /// newest run here) or by its id ("8f31", or more of it).
+    Tail {
+        /// A task's key (COPL-12) or a run's id (8f31).
+        which: String,
+        /// Print what the log has now and stop, without following it.
+        #[arg(long)]
+        no_follow: bool,
+    },
     /// Start the daemon by hand, as the "Copland Daemon" launcher does: the installed service
     /// (and the tray's unit, when the home-manager module made one), else a daemon on this config
     /// until you log out.
@@ -135,6 +145,12 @@ async fn run(args: Args) -> Result<()> {
     if let Some(Command::Start | Command::Stop) = args.command {
         return by_hand(matches!(args.command, Some(Command::Start)), &path);
     }
+    if let Some(Command::Tail { which, no_follow }) = &args.command {
+        /* Reads the run logs on this machine; no daemon needs to be running. */
+        let log = copland_daemon_core::tail::find(&default_state_dir(), which)?;
+        let mut out = std::io::stdout();
+        return copland_daemon_core::tail::follow(&log, !no_follow, &mut out).await;
+    }
     if let Some(command) = args.command {
         /* COPL-185: the client lives in core's `client`. */
         let (runtime_dir, out) = (default_runtime_dir(), &mut std::io::stdout());
@@ -147,7 +163,7 @@ async fn run(args: Args) -> Result<()> {
             Command::Hold { handle } => client::hold(&path, &runtime_dir, &handle, true, out).await?,
             Command::Release { handle } => client::hold(&path, &runtime_dir, &handle, false, out).await?,
             Command::Reload => client::reload(&path, &runtime_dir, out).await?,
-            Command::Start | Command::Stop => unreachable!("handled above"),
+            Command::Start | Command::Stop | Command::Tail { .. } => unreachable!("handled above"),
         };
         if let Some(says) = shown.says(&path, named) {
             eprintln!("{says}");

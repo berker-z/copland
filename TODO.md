@@ -55,9 +55,15 @@ of it is in, the daemon runs as an always-on service on every machine.
       stuck and the cost so far, `GET /api/tasks/:id/run` the 20 steps for
       the run's owner; /wired's status strip and the task modal show them;
       the MCP's whoami and get_task too (checks/steps.check.ts).
-- [ ] The daemon streams the runtime's output, writes the run log as it
-      goes and reports each step (COPL-279); the box and the tray show the
-      current step, `copland-daemon tail` follows a run.
+- [x] The daemon streams the runtime's output (COPL-279,
+      `daemon/core/src/stream.rs`): Claude Code with `stream-json --verbose`,
+      Codex with `exec --json`; the run log is written as it goes, a line a
+      step, and each step goes to Copland with the tokens so far. The box
+      and the tray put the current step on the agent's line, and
+      `copland-daemon tail <task or run>` follows a run's log.
+- [ ] Existing `daemon.toml` files keep `--output-format json` until set up
+      again or edited, and show no steps till then. Claude Code says no cost
+      until a run ends, so /wired shows its tokens so far instead.
 
 ### Desk (proof of concept, COPL-246)
 

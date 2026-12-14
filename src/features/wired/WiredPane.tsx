@@ -24,7 +24,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { SettingsPage } from "@/features/settings/SettingsModal";
-import { BOX_OFF_GRACE_MS, dollars, stepLine } from "@/domain/runs";
+import { BOX_OFF_GRACE_MS, dollars, stepLine, tokenCount } from "@/domain/runs";
 import type { Wired, WiredTask } from "@/domain/types";
 import { send } from "@/lib/api";
 import { KEYS, useWired } from "@/lib/queries";
@@ -277,7 +277,11 @@ function Scene({ data, onOpen, instead }: { data: Wired; onOpen: (t: InboxTarget
           </span>
         )}
         {!w.step && w.stuck && <span className="text-red"> · no step yet</span>}
-        {w.costUsd !== null && <span className="text-faint"> · {dollars(w.costUsd)}</span>}
+        {w.costUsd !== null ? (
+          <span className="text-faint"> · {dollars(w.costUsd)}</span>
+        ) : (
+          w.tokens !== null && <span className="text-faint"> · {tokenCount(w.tokens)} tokens</span>
+        )}
       </span>
     ) : (
       <span key={a.id}>{a.name} ○</span>

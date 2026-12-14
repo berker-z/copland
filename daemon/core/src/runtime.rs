@@ -89,7 +89,7 @@ const CODEX_SCRIPT: &str = concat!(
     r#"COPLAND_RUN_SECRET=$(sed -n 's/.*"Bearer \([^"]*\)".*/\1/p' "$2") || exit 1; "#,
     r#"[ -n "$COPLAND_RUN_SECRET" ] || { echo "no run secret in $2" >&2; exit 1; }; "#,
     r#"export COPLAND_RUN_SECRET; prompt=$1; shift 2; "#,
-    r#"exec codex exec --ephemeral --skip-git-repo-check --ignore-user-config "#,
+    r#"exec codex exec --json --ephemeral --skip-git-repo-check --ignore-user-config "#,
     r#"-c approval_policy='"never"' "#,
     r#"-c 'permissions.copland={filesystem={":root"="read"},network={enabled=false}}' "#,
     r#"-c default_permissions='"copland"' "#,
@@ -139,7 +139,8 @@ impl Runtime {
                     "-p",
                     PROMPT,
                     "--output-format",
-                    "json",
+                    "stream-json",
+                    "--verbose",
                     "--mcp-config",
                     MCP_CONFIG,
                     "--strict-mcp-config",
@@ -183,7 +184,8 @@ impl Runtime {
                 "-p",
                 PROMPT,
                 "--output-format",
-                "json",
+                "stream-json",
+                "--verbose",
                 "--mcp-config",
                 MCP_CONFIG,
                 "--strict-mcp-config",
@@ -375,13 +377,18 @@ mod tests {
         );
     }
 
-    /// Every Claude Code run ends with its result as JSON, for what it cost (COPL-71, `usage.rs`).
+    /// Every run streams its events as JSON (COPL-279, `stream.rs`): Claude Code's steps as it
+    /// takes them and its result with what it cost at the end (COPL-71, `usage.rs`), Codex's events
+    /// and its turns' usage.
     #[test]
-    fn claude_runs_print_their_result_as_json() {
+    fn runs_stream_their_events_as_json() {
         for c in [Runtime::ClaudeCode.command(), Runtime::ClaudeCode.code_command()] {
             let at = c.iter().position(|a| a == "--output-format").expect("--output-format");
-            assert_eq!(c[at + 1], "json");
+            assert_eq!(c[at + 1], "stream-json");
+            /* `-p` takes stream-json only with --verbose. */
+            assert!(c.iter().any(|a| a == "--verbose"), "{c:?}");
         }
+        assert!(CODEX_SCRIPT.contains("exec codex exec --json "));
     }
 
     /// A coding run is limited by the daemon's sandbox, not by its tools (COPL-160): Claude Code

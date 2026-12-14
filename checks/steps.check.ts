@@ -140,7 +140,7 @@ db.exec(`UPDATE task_claims SET claimed_until = '2099-01-01T00:00:00.000Z' WHERE
 /* /wired. */
 const wired = (await (await getWired(env as never, sam)).json()) as Wired;
 const live = wired.doing.find((w) => w.id === "t1");
-t("/wired's live task carries its run's current step and cost so far", live?.live === true && live.step?.target === "f24" && live.costUsd === 0.42 && live.stuck === false);
+t("/wired's live task carries its run's current step and cost so far", live?.live === true && live.step?.target === "f24" && live.costUsd === 0.42 && live.tokens === 115 && live.stuck === false);
 db.exec(`UPDATE runs SET step_at = '${ago(STEP_STUCK_MS + 60_000, Date.now())}' WHERE id = 'r1'`);
 t("and says when it looks stuck", ((await (await getWired(env as never, sam)).json()) as Wired).doing.find((w) => w.id === "t1")?.stuck === true);
 

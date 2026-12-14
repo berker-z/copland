@@ -260,6 +260,8 @@ export interface WiredTask {
   stuck: boolean;
   /** A live one's: what its run has cost so far, as its launcher last said, or null. */
   costUsd: number | null;
+  /** A live one's: the tokens it has used so far, as its launcher last said, or null. Claude Code says no cost until it ends, so this is what shows then. */
+  tokens: number | null;
   /** Its stage's position and its rank there: todo and blocked go by board, then these (COPL-211, for re-sorting). */
   stage: number;
   rank: number;

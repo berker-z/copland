@@ -40,6 +40,7 @@ use crate::live::{self, FALLBACK_POLL, Heard, Link};
 use crate::runner::{self, Brief, Ended, Exit, Launch, MESSAGES};
 use crate::sandbox;
 use crate::state::{AgentState, DaemonState, Phase, RunSummary};
+use crate::stream::Step;
 use crate::usage::Usage;
 use crate::workspace::{self, Workspace};
 
@@ -2067,6 +2068,7 @@ impl RunCtx {
                 state_dir: &self.paths.state_dir,
                 runtime_dir: &self.paths.runtime_dir,
                 workspace: workspace.as_ref(),
+                on_step: Some(&|s: &Step| self.update(|a| a.run_step(&short, s.line(), s.at))),
                 last_word: self.last_word,
             },
             self.shutdown.clone(),
@@ -2422,6 +2424,7 @@ impl RunCtx {
                 state_dir: &self.paths.state_dir,
                 runtime_dir: &self.paths.runtime_dir,
                 workspace: None,
+                on_step: Some(&|s: &Step| self.update(|a| a.run_step(&short, s.line(), s.at))),
                 last_word: self.last_word,
             },
             self.shutdown.clone(),

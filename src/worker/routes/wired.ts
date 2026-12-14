@@ -40,7 +40,7 @@ import type { Viewer, Wired, WiredPart, WiredTask } from "@/domain/types";
 import { boardsFor } from "../access";
 import type { Env } from "../env";
 import { badRequest, json } from "../http";
-import { runStuck, type RunKind } from "@/domain/runs";
+import { runStuck, tokensOf, type RunKind } from "@/domain/runs";
 import { LIVE_CLAIM, stepOf, storedUsage } from "../repo/runs";
 import { agentHosts } from "./hosts";
 
@@ -244,6 +244,7 @@ function sort(results: Row[], { keys, stages }: Places): { poles: Poles; doneCou
   const poles: Poles = { todo: [], doing: [], blocked: [], done: [] };
   const done: WiredTask[] = [];
   for (const { row, stage } of placed) {
+    const usage = storedUsage(row.live_usage);
     const task = (since: string | null, live = false): WiredTask => ({
       id: row.id,
       boardId: row.board_id,
@@ -258,7 +259,8 @@ function sort(results: Row[], { keys, stages }: Places): { poles: Poles; doneCou
         live && row.run_kind !== null && row.run_started_at !== null
           ? runStuck({ status: "running", kind: row.run_kind, startedAt: row.run_started_at, stepAt: row.step_at })
           : false,
-      costUsd: live ? (storedUsage(row.live_usage)?.costUsd ?? null) : null,
+      costUsd: live ? (usage?.costUsd ?? null) : null,
+      tokens: live && usage ? tokensOf(usage) : null,
       stage: stage.position,
       rank: row.rank,
     });

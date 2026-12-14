@@ -31,6 +31,8 @@ pub mod socket;
 pub mod stable;
 pub mod state;
 pub mod status;
+pub mod stream;
+pub mod tail;
 pub mod usage;
 pub mod watcher;
 pub mod workspace;

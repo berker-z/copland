@@ -1090,6 +1090,24 @@ impl Api {
             .await
     }
 
+    /// Report what the run is doing (COPL-278, `POST /api/runs/:id/steps`) with the run's secret:
+    /// the steps since the last report and what it has cost so far. Also a keepalive. Refused with
+    /// a 409 once the run is over, and a 404 from a Copland too old to take steps.
+    pub async fn run_steps(
+        &self,
+        cred: &Secret,
+        id: &str,
+        steps: &[crate::stream::Sent],
+        usage: Option<&Usage>,
+    ) -> ApiResult<Run> {
+        let mut body = json!({ "steps": steps });
+        if let Some(u) = usage {
+            body["usage"] = json!(u);
+        }
+        self.send(self.http.post(self.url(&format!("/api/runs/{id}/steps"))).json(&body), cred)
+            .await
+    }
+
     /// Finish the run, with how its runtime ended in a line when it was launched ("exit 1 after
     /// 3.8s", COPL-136; at most `runner::REASON_MAX` characters, never the log) and what it cost
     /// when the runtime said (COPL-71). Works with the agent's token even after the run's secret

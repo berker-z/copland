@@ -205,7 +205,11 @@ fn on(task: Option<&str>) -> &str {
 /// "dev · working on COPL-166 · held".
 fn line(a: &Agent) -> String {
     let doing = match (a.runs.as_slice(), a.state.as_str()) {
-        ([first], _) => format!("working on {}", on(first.task.as_deref())),
+        /* Its current step (COPL-279), when its runtime streams them. */
+        ([first], _) => match &first.step {
+            Some(step) => format!("working on {}: {step}", on(first.task.as_deref())),
+            None => format!("working on {}", on(first.task.as_deref())),
+        },
         ([first, rest @ ..], _) => format!("working on {} and {} more", on(first.task.as_deref()), rest.len()),
         ([], "watching") if a.off_in_copland => "off in Copland".to_string(),
         ([], "watching") => "idle".to_string(),
@@ -287,7 +291,19 @@ mod tests {
             kind: if task.is_some() { "task" } else { "messages" }.into(),
             since: "2026-10-26T17:00:00Z".into(),
             worktree: None,
+            step: None,
+            step_at: None,
         }
+    }
+
+    #[test]
+    fn the_line_says_the_runs_current_step() {
+        let mut a = agent(0, "me/dev");
+        a.state = "running".into();
+        let mut r = run("aaaa", Some("COPL-166"));
+        r.step = Some("edit src/x.ts".into());
+        a.runs = vec![r];
+        assert_eq!(line(&a), "dev · working on COPL-166: edit src/x.ts");
     }
 
     fn status(agents: Vec<Agent>) -> Status {

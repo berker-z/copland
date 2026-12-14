@@ -298,9 +298,14 @@ pub fn rows(configured: &[AgentConfig], st: &Status, wired: Option<&[WiredAgent]
                     Doing::Error(s.unavailable_line().unwrap_or_default())
                 }
                 ("running", true) => Doing::AfterRun,
-                ("running", false) => {
-                    Doing::Running(s.runs.iter().map(status::Run::key).collect::<Vec<_>>().join(", "))
-                }
+                /* One run says its current step (COPL-279), when its runtime streams them. */
+                ("running", false) => Doing::Running(match s.runs.as_slice() {
+                    [r] => match &r.step {
+                        Some(step) => format!("{}: {step}", r.key()),
+                        None => r.key().to_string(),
+                    },
+                    runs => runs.iter().map(status::Run::key).collect::<Vec<_>>().join(", "),
+                }),
                 (_, true) => Doing::Starting,
                 ("stopped", _) => match &s.last_error {
                     Some(e) => Doing::Error(e.clone()),
