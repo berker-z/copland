@@ -3,9 +3,9 @@
 # both plists lint, `--install-service` bootstraps the agent into this user's
 # gui domain from a stable path, a second install leaves it as it is, one
 # from a temporary dir is refused before anything is written, and
-# `--uninstall-service` takes it out again. Installed, it runs now but not at
-# login (no RunAtLoad); --autostart sets RunAtLoad; `stop` boots it out and
-# `start` loads and starts it again (COPL-223).
+# `--uninstall-service` takes it out again. Installed, it runs now and at
+# every login (RunAtLoad, COPL-282); `stop` boots it out and `start` loads
+# and starts it again.
 #   daemon/release/check-launchd.sh path/to/copland-daemon
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -67,7 +67,7 @@ grep -q "program = $daemon" "$work/print" || grep -q "$daemon" "$work/print" ||
   fail "$label doesn't run $daemon: $(cat "$work/print")"
 [ "$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:0' "$plist")" = "$daemon" ] ||
   fail "ProgramArguments[0] isn't $daemon"
-at_login false
+at_login true
 running
 
 echo "--- install again"
@@ -83,16 +83,13 @@ grep -q "Replaced" "$work/stale" || fail "a stale plist wasn't replaced"
   fail "the replaced plist doesn't run $daemon"
 launchctl print "$domain/$label" >/dev/null || fail "$label isn't loaded after replacing a stale plist"
 
-echo "--- --autostart: RunAtLoad"
+echo "--- it says it starts at login; --autostart changes nothing"
 "$daemon" --config "$work/daemon.toml" --install-service --autostart | tee "$work/autostart"
-grep -q "starts again at every login" "$work/autostart" || fail "--autostart doesn't say it starts at login"
+grep -q "starts again at every login" "$work/autostart" || fail "the install doesn't say it starts at login"
 at_login true
 running
-"$daemon" --config "$work/daemon.toml" --install-service | tee "$work/by-hand"
-grep -q "doesn't start at login" "$work/by-hand" || fail "without --autostart it doesn't say so"
-at_login false
 
-echo "--- stop, then start as the launcher does"
+echo "--- stop, then start"
 "$daemon" --config "$work/daemon.toml" stop
 if launchctl print "$domain/$label" >/dev/null 2>&1; then
   fail "$label is still loaded after stop"

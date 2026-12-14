@@ -11,8 +11,8 @@
 # runtimes in ~/.local/bin and ~/.npm-global/bin, neither on PATH (COPL-216).
 #
 # `manager`: this user has systemd's user manager, so the service is started too, and removed at
-# the end: by hand without --autostart (not enabled), at login with it (enabled), and stopped and
-# started again with `copland-daemon stop` and `start` (COPL-223). Without a manager there is none
+# the end: enabled to start at login (COPL-282), the old --autostart accepted and changing
+# nothing, and stopped and started again with `copland-daemon stop` and `start`. Without a manager there is none
 # (a container), and --install-service has to write the unit and then say it couldn't start it.
 set -euo pipefail
 bin=$(realpath "$1")
@@ -158,17 +158,17 @@ service_is() {
 }
 
 if [ -n "$manager" ]; then
-  step "the service is running, started by hand: not enabled"
-  has "it doesn't start at login"
-  service_is disabled
+  step "the service is running, and enabled: it starts at login"
+  has "it starts again with your user's session"
+  service_is enabled
 fi
 
-step "--install-service --autostart: the same unit, enabled"
+step "--install-service --autostart: accepted, the same unit, still enabled"
 run "$daemon" --install-service --autostart
 install_ok
 has "$unit is already this; left as it is"
+has "--autostart is no longer needed"
 if [ -n "$manager" ]; then
-  has "it starts again with your user's session"
   service_is enabled
 fi
 
@@ -188,13 +188,8 @@ if [ -n "$manager" ]; then
   has "service: installed, starts at login, running"
 fi
 
-step "--install-service without --autostart again: no longer enabled"
-run "$daemon" --install-service
-install_ok
 if [ -n "$manager" ]; then
-  service_is disabled
-
-  step "stop and start, as the launcher does"
+  step "stop and start"
   run "$daemon" stop
   [ "$status" = 0 ] || fail "exit $status"
   has "Stopped the daemon"
@@ -202,7 +197,7 @@ if [ -n "$manager" ]; then
   run "$daemon" start
   [ "$status" = 0 ] || fail "exit $status"
   has "Started the service ($unit)"
-  service_is disabled
+  service_is enabled
 fi
 
 if [ -n "$manager" ]; then

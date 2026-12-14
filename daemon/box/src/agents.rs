@@ -16,6 +16,11 @@
 //! runs, this machine. Live on two hosts at once is no warning (COPL-276):
 //! only the box its owner turned on starts runs.
 //!
+//! `t` flips an agent's switch for this machine (COPL-282), the one under
+//! /wired and in the tray: on here (and off on its other boxes), or off. It
+//! is the one on/off; the daemon keeps running either way. It writes as you,
+//! so it asks for your write token first the same way `m` does.
+//!
 //! `m` messages the selected agent (COPL-109): one line, sent with
 //! `POST /api/messages` as you. That needs your read-and-write token
 //! (`write.rs`), so the first `m` asks for it through a device login of its
@@ -40,6 +45,7 @@ use crate::setup::{self, Choice, LineInput};
 use crate::view::BoxView;
 use crate::wizard::{Panel, Typed, Wait, key, type_into};
 use crate::write;
+use copland_daemon_core::host_switch;
 use copland_daemon_core::runtime::{self, Found, Runtime};
 
 /// Agents listed at once; the rest scroll with the selection.
@@ -184,6 +190,8 @@ impl Hosts {
     }
 }
 
+/* A screen's few rows, made fresh for each frame: boxing the larger variant would buy nothing. */
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
     /// In daemon.toml.
@@ -195,6 +203,8 @@ pub enum Row {
         doing: Doing,
         paused: bool,
         hosts: Hosts,
+        /// Its switch for this machine (COPL-282), once the daemon knows who it is.
+        switch: Option<Switch>,
     },
     /// One of yours this machine doesn't run.
     Away {
@@ -204,6 +214,30 @@ pub enum Row {
         leaving: bool,
         hosts: Hosts,
     },
+}
+
+/// An agent's switch for this machine (COPL-282): the one under /wired, which turns it on here
+/// (and off on its other boxes) or off.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Switch {
+    /// The agent's user id.
+    pub agent: String,
+    /// Off here now, so flipping it turns it on.
+    pub off: bool,
+}
+
+impl Switch {
+    fn of(s: &status::Agent) -> Option<Self> {
+        Some(Self {
+            agent: s.user_id.clone()?,
+            off: s.off_in_copland,
+        })
+    }
+
+    /// What `t` does, for the keys line.
+    fn does(&self) -> &'static str {
+        if self.off { "turn on here" } else { "turn off here" }
+    }
 }
 
 impl Row {
@@ -295,6 +329,7 @@ pub fn rows(configured: &[AgentConfig], st: &Status, wired: Option<&[WiredAgent]
             doing,
             paused: theirs.is_some_and(|t| t.paused),
             hosts: theirs.map(Hosts::of).unwrap_or_default(),
+            switch: live.and_then(Switch::of),
         });
     }
     for w in wired.unwrap_or_default() {
@@ -366,6 +401,9 @@ pub struct Agents {
     job: Option<Task<()>>,
     since: Instant,
     host: String,
+    /// A switch to flip once the write token's device login comes back, in place of the message
+    /// line: the agent's name and user id, and on or off.
+    then_switch: Option<(String, String, bool)>,
 }
 
 /// What a key did to the screen.
@@ -390,6 +428,7 @@ impl Agents {
             job: None,
             since: Instant::now(),
             host: setup::hostname(),
+            then_switch: None,
         };
         a.read();
         a.detect(cx);
@@ -640,7 +679,7 @@ impl Agents {
         } = &self.mode
         {
             let handle = handle.clone();
-            return self.write_approved(handle, owner);
+            return self.write_approved(handle, owner, cx);
         }
         let runtime = self.choices()[0];
         let mut text = match std::fs::read_to_string(&self.control.config) {
@@ -688,8 +727,9 @@ impl Agents {
         );
     }
 
-    /// Your write token came: kept beside the config and named in it, then the message line opens.
-    fn write_approved(&mut self, handle: String, owner: Option<DeviceIdentity>) {
+    /// Your write token came: kept beside the config and named in it, then the message line opens,
+    /// or the switch it was asked for flips.
+    fn write_approved(&mut self, handle: String, owner: Option<DeviceIdentity>, cx: &mut Context<BoxView>) {
         let Some(owner) = owner.filter(|o| o.scope.as_deref() == Some("write")) else {
             return self.set_wait(Wait::Failed(
                 "copland sent no write token (is it older than this box?); revoke what it made in settings › access"
@@ -699,6 +739,10 @@ impl Agents {
         match write::save(&self.control.config, &owner.token) {
             Ok(file) => {
                 tracing::info!("agents screen: saved your write token in {}", file.display());
+                if let Some((name, agent, on)) = self.then_switch.take() {
+                    self.mode = Mode::List;
+                    return self.flip(name, agent, on, cx);
+                }
                 self.compose(handle);
                 if let Mode::Compose { note, .. } = &mut self.mode {
                     *note = Some((
@@ -714,10 +758,42 @@ impl Agents {
     /// `m` on an agent: the message line, or first the device login for your write token.
     fn message(&mut self, handle: String, url: String, cx: &mut Context<BoxView>) {
         self.message = None;
+        self.then_switch = None;
         match write::token(&self.control.config) {
             Some(_) => self.compose(handle),
             None => self.ask(handle, url, true, cx),
         }
+    }
+
+    /// `t` on an agent this machine runs: its switch here flipped (COPL-282), with your write
+    /// token, asked for first through a device login when there is none. The daemon hears it on
+    /// the agent's socket, and its row shows it then.
+    fn switch(&mut self, handle: String, url: String, s: &Switch, cx: &mut Context<BoxView>) {
+        self.message = None;
+        let (name, on) = (name(&handle).to_string(), s.off);
+        match write::token(&self.control.config) {
+            Some(_) => self.flip(name, s.agent.clone(), on, cx),
+            None => {
+                self.then_switch = Some((name, s.agent.clone(), on));
+                self.ask(handle, url, true, cx);
+            }
+        }
+    }
+
+    fn flip(&mut self, name: String, agent: String, on: bool, cx: &mut Context<BoxView>) {
+        let word = if on { "on" } else { "off" };
+        self.message = Some((format!("turning {name} {word} here…"), Role::Faint));
+        let config = self.control.config.clone();
+        self.job(
+            async move { host_switch::set(&config, &agent, on).await },
+            move |a, out, _| {
+                a.message = Some(match out {
+                    Ok(()) => (format!("{name} is {word} on this machine"), Role::Green),
+                    Err(e) => (format!("× {e:#}"), Role::Red),
+                })
+            },
+            cx,
+        );
     }
 
     fn compose(&mut self, handle: String) {
@@ -910,6 +986,15 @@ impl Agents {
                 Some(f) => self.message(r.handle().to_string(), f.url.clone(), cx),
                 None => return Key::Ignored,
             },
+            (
+                "t",
+                Some(Row::Here {
+                    handle,
+                    url,
+                    switch: Some(s),
+                    ..
+                }),
+            ) => self.switch(handle.clone(), feed.map_or(url.clone(), |f| f.url.clone()), s, cx),
             ("x", Some(Row::Here { handle, .. })) => {
                 if let Some(entry) = self.entry(row.as_ref().expect("a row")) {
                     let configured = entry.handle.clone();
@@ -980,7 +1065,13 @@ impl Agents {
         let mut lines = if write {
             vec![
                 Line::one(
-                    format!("to message @{handle}, let the box write as you · approve it in copland"),
+                    match &self.then_switch {
+                        Some((_, _, on)) => format!(
+                            "to turn @{handle} {} here, let the box write as you · approve it in copland",
+                            if *on { "on" } else { "off" }
+                        ),
+                        None => format!("to message @{handle}, let the box write as you · approve it in copland"),
+                    },
                     Role::Blue,
                 ),
                 Line::one(
@@ -1216,9 +1307,12 @@ impl Agents {
                 keys.push(key("x", "stop it here"));
                 keys.push(key("any key", "keep it"));
             }
-            (_, Some(Row::Here { .. })) => {
+            (_, Some(Row::Here { switch, .. })) => {
                 if !self.pending.is_empty() {
                     keys.push(key("enter", "save"));
+                }
+                if let Some(s) = switch {
+                    keys.push(key("t", s.does()));
                 }
                 keys.push(key("space", "runtime"));
                 keys.push(key("x", "stop here"));
@@ -1650,6 +1744,30 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// COPL-282: an agent this machine runs has its switch here once the daemon knows its id, and
+    /// flipping it turns it on when it is off, off when it is on.
+    #[test]
+    fn an_agent_run_here_has_its_switch() {
+        let configured = [agent("me/dev", Some(Runtime::ClaudeCode))];
+        let mut dev = AgentState::new("me/dev", "http://x");
+        dev.phase = Phase::Idle;
+        let mut st = DaemonState {
+            agents: vec![dev],
+            stopping: false,
+            autostart: false,
+        };
+        let switch = |st: &DaemonState| match &rows(&configured, st, None)[0] {
+            Row::Here { switch, .. } => switch.clone(),
+            Row::Away { .. } => panic!("not here"),
+        };
+        assert_eq!(switch(&st), None, "no id yet");
+        st.agents[0].user_id = Some("u-dev".into());
+        let on = switch(&st).unwrap();
+        assert_eq!((on.agent.as_str(), on.off, on.does()), ("u-dev", false, "turn off here"));
+        st.agents[0].off_in_copland = true;
+        assert_eq!(switch(&st).unwrap().does(), "turn on here");
     }
 
     /// COPL-232: work held back by the account's cap says which account, in the colours of a hold,

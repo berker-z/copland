@@ -71,10 +71,11 @@ fn install_and_uninstall_under_nix_write_nothing_and_print_the_module() {
         "{said}"
     );
     assert!(said.contains("  services.copland.enable = true;\n"), "{said}");
-    /* The default config isn't named, and with no display there's no tray line. */
-    assert!(!said.contains("configFile") && !said.contains("tray.enable"), "{said}");
-    /* No display is a server's: the module starts it at login (COPL-223). */
-    assert!(said.contains("  services.copland.autostart = true;"), "{said}");
+    /* The default config isn't named; the module starts the daemon and the tray without a line (COPL-282). */
+    assert!(
+        !said.contains("configFile") && !said.contains("tray.enable") && !said.contains("autostart"),
+        "{said}"
+    );
     assert_eq!(
         files(&dir.join("config")),
         std::slice::from_ref(&config),

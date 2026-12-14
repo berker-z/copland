@@ -2,10 +2,9 @@
 //! daemon runs its config it offers one: install the service (core's `service::install`, which
 //! starts it), start the installed one when it is stopped, or run one for this session only
 //! (`service::spawn_session`). Setup ends here too: it installs the service, or starts the
-//! installed one again so it reads the new config. Nothing here makes it start at login
-//! (COPL-223): the box installs it started now, and the user starts it again by hand
-//! (`copland-daemon start`, its launcher, or here); a server asks for that with
-//! `--install-service --autostart` or the module's `autostart`. A box upgraded from 0.4.x, which ran the
+//! installed one again so it reads the new config. The service it installs starts now and at
+//! every login, with the tray beside it (COPL-282): which machine works for an agent is its
+//! switch in Copland, not whether a daemon runs. A box upgraded from 0.4.x, which ran the
 //! agents itself, is told so once and offered the install (`State::Migration`); the answer is
 //! kept in the box's own state file, so "not now" isn't asked at every start.
 //!
@@ -120,7 +119,7 @@ impl Offer {
 
     /// The module's lines, as `c` copies them: the flake input and the import too.
     pub fn snippet(&self) -> String {
-        service::module_snippet(self.config.as_deref(), true, false)
+        service::module_snippet(self.config.as_deref())
     }
 
     pub fn animating(&self) -> bool {
@@ -151,7 +150,7 @@ impl Offer {
                     head("the box no longer runs your agents itself"),
                     muted("closing it used to stop them. now copland-daemon runs them, as a service".into()),
                     muted("of your user: once started, whether the box is open or not.".into()),
-                    faint("this machine has none yet. installing one starts it now, not at login.".into()),
+                    faint("this machine has none yet. installing one starts it now and at every login.".into()),
                 ],
                 vec![
                     key("i", "install the service"),
@@ -170,7 +169,7 @@ impl Offer {
             State::Nix => {
                 let mut lines = vec![head("this box is from nix: home-manager runs the daemon")];
                 lines.extend(
-                    service::module_lines(self.config.as_deref(), true, false)
+                    service::module_lines(self.config.as_deref())
                         .into_iter()
                         .map(|l| Line::one(l, Role::Ink)),
                 );
@@ -230,11 +229,7 @@ pub fn said(outcome: &Outcome, nix: bool) -> Vec<Line> {
     match outcome {
         Outcome::Installed(i) => {
             let mut lines = vec![
-                done(if i.autostart {
-                    "the service is installed and started · it runs at login, box or no box"
-                } else {
-                    "the service is installed and started · it runs box or no box, until stopped"
-                }),
+                done("the service is installed and started · it runs at login, box or no box"),
                 faint(format!("{}: {}", i.name, i.file.display())),
                 faint(match &i.log {
                     Log::Journal => "its log: journalctl --user -u copland-daemon".into(),
@@ -244,11 +239,9 @@ pub fn said(outcome: &Outcome, nix: bool) -> Vec<Line> {
             if let Wrote::Replaced { was: Some(was) } = &i.wrote {
                 lines.push(faint(format!("it ran {} before", was.display())));
             }
-            if !i.autostart {
-                lines.push(faint(
-                    "not at login: start it again here, or with copland-daemon start or its launcher".into(),
-                ));
-            }
+            lines.push(faint(
+                "turn an agent on or off here with t on the agents screen, or in the tray".into(),
+            ));
             lines.extend(i.notes.iter().map(|n| Line::one(note(n), Role::Yellow)));
             lines
         }
@@ -281,6 +274,8 @@ pub fn note(n: &Note) -> String {
         Note::NoLinger { user } => {
             format!("it stops when you log out · sudo loginctl enable-linger {user} keeps it going")
         }
+        Note::TrayAtLogin { .. } => "the tray starts with your desktop session".into(),
+        Note::NoTray { why } => format!("the tray won't start with your session: {why}"),
     }
 }
 
@@ -301,8 +296,7 @@ pub fn perform(ask: Ask, config: &Path) -> (Result<Outcome>, Option<Service>) {
 
 fn install(config: &Path) -> Result<Outcome> {
     let program = service::daemon_binary()?;
-    /* Started now, not at login: a workstation's daemon runs when its user starts it (COPL-223). */
-    service::install(config, &program, false).map(Outcome::Installed)
+    service::install(config, &program).map(Outcome::Installed)
 }
 
 /// The box's own state file: what it was asked once and shouldn't ask again.
@@ -400,7 +394,6 @@ mod tests {
                 was: Some("/home/me/Downloads/copland-box-0.4.0-linux-x86_64/bin/copland-daemon".into()),
             },
             name: service::UNIT,
-            autostart: true,
             log: Log::Journal,
             notes: vec![
                 Note::NoLinger { user: "me".into() },
@@ -428,21 +421,23 @@ mod tests {
             lines[3],
             "it ran /home/me/Downloads/copland-box-0.4.0-linux-x86_64/bin/copland-daemon before"
         );
-        assert!(lines[4].contains("sudo loginctl enable-linger me"), "{lines:?}");
-        assert!(lines[5].contains("(pid 42)"), "{lines:?}");
-        assert_eq!(lines.len(), 6);
+        assert!(lines[4].contains("on the agents screen"), "{lines:?}");
+        assert!(lines[5].contains("sudo loginctl enable-linger me"), "{lines:?}");
+        assert!(lines[6].contains("(pid 42)"), "{lines:?}");
+        assert_eq!(lines.len(), 7);
 
-        /* The box's own install, by hand: says it won't start at login. */
-        let by_hand = Installed {
-            autostart: false,
+        /* COPL-282: it starts at login, and the tray with the session. */
+        let fresh = Installed {
             wrote: Wrote::New,
-            notes: Vec::new(),
+            notes: vec![Note::TrayAtLogin {
+                file: "/home/me/.config/autostart/copland-tray.desktop".into(),
+            }],
             ..i
         };
-        let lines: Vec<String> = said(&Outcome::Installed(by_hand), false).iter().map(text).collect();
-        assert!(lines[0].ends_with("until stopped"), "{lines:?}");
-        assert!(lines[3].starts_with("not at login"), "{lines:?}");
-        assert_eq!(lines.len(), 4);
+        let lines: Vec<String> = said(&Outcome::Installed(fresh), false).iter().map(text).collect();
+        assert!(lines[0].ends_with("it runs at login, box or no box"), "{lines:?}");
+        assert_eq!(lines[4], "the tray starts with your desktop session");
+        assert_eq!(lines.len(), 5);
     }
 
     #[test]
@@ -499,8 +494,6 @@ mod tests {
                 "this box is from nix: home-manager runs the daemon",
                 "services.copland.enable = true;",
                 "services.copland.runtimes = [ pkgs.claude-code pkgs.git pkgs.gh ];",
-                "services.copland.tray.enable = true;",
-                "# services.copland.autostart = true; # on a server; here it starts from its launcher",
                 "add it with the flake's module, then switch · daemon/README.md, installing it",
             ]
         );

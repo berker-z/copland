@@ -1,7 +1,7 @@
 //! `copland-daemon --headless`: run the agents in daemon.toml until stopped.
 //! `--setup` writes daemon.toml on a terminal, `--check` checks this machine,
-//! `--install-service` runs it as a systemd or launchd service (`--autostart`: at login too),
-//! `start` and `stop` start and stop it by hand (the launcher's), `status` asks the one running,
+//! `--install-service` runs it as a systemd or launchd service started at login, `start` and
+//! `stop` start and stop that service until the next login, `status` asks the one running,
 //! `hold` and `release` hold one of its agents on this machine and let it go, `reload` has it read
 //! its config again (as SIGHUP does), `tail` follows a run's log.
 
@@ -17,7 +17,7 @@ use copland_daemon_core::search_path;
 use copland_daemon_core::service::{self, Installed, Log, NixManaged, Note, Uninstalled};
 use copland_daemon_core::socket::Serve;
 use copland_daemon_core::stable::Unstable;
-use copland_daemon_core::{Config, Daemon, Lock, Paths, lock};
+use copland_daemon_core::{Config, Daemon, Lock, Paths};
 use tokio::signal::unix::{SignalKind, signal};
 
 #[derive(Parser)]
@@ -50,14 +50,14 @@ struct Args {
     #[arg(long, value_name = "ADDRESS", requires = "setup")]
     url: Option<String>,
     /// Run the daemon as a service of yours, on this binary and this config: a systemd user unit
-    /// on Linux, a launchd agent on macOS. Written and started now; it starts again after a
-    /// failure, and by hand (`copland-daemon start`, the "Copland Daemon" launcher), not at login
-    /// unless --autostart. Needs the config, so --setup first.
+    /// on Linux, a launchd agent on macOS. Written, set to start at login (at boot too, with
+    /// lingering) and started now; it starts again after a failure. Which machine works for an
+    /// agent is its switch in Copland, not whether the daemon runs. Needs the config, so --setup
+    /// first.
     #[arg(long, conflicts_with_all = ["check", "setup", "uninstall_service"])]
     install_service: bool,
-    /// With --install-service: start it at login too (or at boot, with lingering), for a server or
-    /// a headless machine. Without it, an earlier install's start at login is turned off.
-    #[arg(long, visible_alias = "enable", requires = "install_service")]
+    /// Accepted and ignored: the service always starts at login (COPL-282).
+    #[arg(long, alias = "enable", hide = true, requires = "install_service")]
     autostart: bool,
     /// Stop, disable and remove the service --install-service wrote. When this binary is from the
     /// Nix store, both write and remove nothing: they print the home-manager module to add.
@@ -104,13 +104,12 @@ enum Command {
         #[arg(long)]
         no_follow: bool,
     },
-    /// Start the daemon by hand, as the "Copland Daemon" launcher does: the installed service
-    /// (and the tray's unit, when the home-manager module made one), else a daemon on this config
-    /// until you log out.
+    /// Start the installed service now (and the tray's unit, when the home-manager module made
+    /// one), when it was stopped; else a daemon on this config until you log out.
     Start,
-    /// Stop the daemon running this config (the service, or one started otherwise) and the tray
-    /// showing it (its unit, or one started otherwise), as the tray's Quit Copland does. Runs
-    /// going finish as interrupted, their tasks back in todo. Neither starts again until started.
+    /// Stop the daemon running this config (the service, or one started otherwise) until `start`
+    /// or the next login. Runs going finish as interrupted, their tasks back in todo. Not how an
+    /// agent is turned off on this machine: that is its switch in Copland, or the tray's.
     Stop,
 }
 
@@ -175,7 +174,10 @@ async fn run(args: Args) -> Result<()> {
         return setup::run(&path, args.url.as_deref()).await;
     }
     if args.install_service {
-        return install_service(&path, args.autostart);
+        if args.autostart {
+            eprintln!("--autostart is no longer needed: the service always starts at login.");
+        }
+        return install_service(&path);
     }
     if args.uninstall_service {
         match service::uninstall()? {
@@ -237,21 +239,7 @@ async fn run(args: Args) -> Result<()> {
             config: path.clone(),
         }),
     )?;
-    /* A server's daemon outlives the tray, a workstation's is stopped from it (COPL-224). */
-    let autostart = service::autostarts(std::process::id());
-    daemon.set_autostart(autostart);
-    /* And goes with its tray (COPL-225): a tray that showed it and is gone for good, however it
-    went (quit, `systemctl --user stop copland-tray`, crashed for good, the session ended). */
-    let tray_gone = async {
-        match autostart {
-            true => std::future::pending().await,
-            false => {
-                let every = std::time::Duration::from_secs(1);
-                lock::tray_gone(path.clone(), default_runtime_dir(), lock::TRAY_GRACE, every).await
-            }
-        }
-    };
-    tokio::pin!(tray_gone);
+    daemon.set_autostart(service::autostarts(std::process::id()));
     let mut reloads = daemon.reloads().expect("taken once, here");
     let reloader = daemon.reloader(path.clone());
     let mut term = signal(SignalKind::terminate())?;
@@ -261,7 +249,6 @@ async fn run(args: Args) -> Result<()> {
         tokio::select! {
             _ = term.recv() => { tracing::info!("SIGTERM: stopping"); break }
             _ = int.recv() => { tracing::info!("SIGINT: stopping"); break }
-            _ = &mut tray_gone => { tracing::info!("the tray is gone: stopping with it, as a workstation's daemon does"); break }
             /* COPL-197: the config again, as the socket's reload. Answered below, by this loop. */
             _ = hup.recv() => {
                 tracing::info!("SIGHUP: reloading {}", path.display());
@@ -288,11 +275,11 @@ async fn run(args: Args) -> Result<()> {
 }
 
 /// `--install-service` on this binary, saying what it did (COPL-199: the work is core's).
-fn install_service(config: &Path, autostart: bool) -> Result<()> {
+fn install_service(config: &Path) -> Result<()> {
     let program = std::env::current_exe().context("finding this binary")?;
     /* Nix's: home-manager runs the service, so nothing is written (COPL-218). */
     /* Somewhere it won't stay: nothing is written, and it says how to install it (COPL-219). */
-    let done = match service::install(config, &program, autostart) {
+    let done = match service::install(config, &program) {
         Err(e) if e.is::<NixManaged>() || e.is::<Unstable>() => {
             print!("{e}");
             std::process::exit(1);
@@ -311,13 +298,9 @@ fn installed_says(done: &Installed) -> String {
         out += &format!("{note}\n");
     }
     out += &format!("{}.\n", done.wrote.says(&done.file));
-    let when = match (done.autostart, &done.log) {
-        (true, Log::File(_)) => "it starts again at every login",
-        (true, Log::Journal) => "it starts again with your user's session",
-        (false, _) => {
-            "it doesn't start at login: start it again with `copland-daemon start` or the Copland Daemon \
-             launcher (`--install-service --autostart` starts it at login, for a server)"
-        }
+    let when = match &done.log {
+        Log::File(_) => "it starts again at every login",
+        Log::Journal => "it starts again with your user's session",
     };
     out += &format!("Started {}; {when}.\n", done.name);
     out += &match &done.log {
@@ -327,30 +310,27 @@ fn installed_says(done: &Installed) -> String {
     for note in linger {
         out += &format!("{note}\n");
     }
-    out += "Stop it with `copland-daemon stop`, and remove it with `copland-daemon --uninstall-service`.\n";
+    out += "Turn an agent on or off on this machine with its switch (the tray, the box, or /wired in Copland); \
+            `copland-daemon --uninstall-service` removes the service.\n";
     out
 }
 
-/// `start` and `stop`: the daemon by hand, as the launcher and its Stop action run it (COPL-223).
+/// `start` and `stop`: the service until the next login, or a daemon for this session.
 fn by_hand(start: bool, config: &Path) -> Result<()> {
     if !start {
-        let stopped = service::stop_daemon(config)?;
-        let tray = service::stop_tray(config)?;
-        println!(
-            "{}{}",
-            if stopped {
-                "Stopped the daemon"
-            } else {
-                "No daemon was running"
-            },
-            if tray { ", and the tray." } else { "." }
-        );
+        match service::stop_daemon(config)? {
+            true => println!(
+                "Stopped the daemon until `copland-daemon start` or your next login. To keep an agent off this \
+                 machine, turn its switch off instead (the tray, the box, or /wired)."
+            ),
+            false => println!("No daemon was running."),
+        }
         return Ok(());
     }
     match service::installed() {
         Some(s) => {
             service::start()?;
-            let tray = service::tray(true)?;
+            let tray = service::start_tray()?;
             println!(
                 "Started the service ({}){}.",
                 s.file.display(),

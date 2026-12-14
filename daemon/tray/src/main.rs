@@ -1,9 +1,9 @@
 //! `copland-tray`: the daemon running a config in the system tray (COPL-198). It watches the
 //! daemon's status socket, shows whether its agents are idle, working or need you, and can hold
-//! an agent on this machine or stop a run, and opens the box on the same config (COPL-201). On a
-//! workstation it also stops the daemon and itself together, and starts the daemon when none
-//! runs (COPL-224); a server's daemon, which starts at login, it leaves running when it quits.
-//! One tray per config: it holds the config's tray lock, which `copland-daemon stop` finds it by.
+//! an agent on this machine or stop a run, turns an agent on or off on this machine (its switch
+//! in Copland, COPL-282), and opens Copland, the box, on the same config (COPL-201). It starts
+//! with the graphical session; quitting it closes only the tray, the daemon being a service. With
+//! no daemon running it can start one. One tray per config: it holds the config's tray lock.
 //! Linux (a StatusNotifierItem) only for now.
 
 #[cfg(target_os = "linux")]
@@ -27,7 +27,7 @@ async fn main() -> anyhow::Result<()> {
     use anyhow::Context;
     use clap::Parser;
     use copland_daemon_core::config::{default_config_path, default_runtime_dir};
-    use copland_daemon_core::service;
+    use copland_daemon_core::host_switch;
     use copland_tray::follow::{self, Request, Seen};
     use copland_tray::sni::Tray;
     use copland_tray::view::Action;
@@ -63,11 +63,8 @@ async fn main() -> anyhow::Result<()> {
     let (seen_tx, mut seen) = watch::channel(Seen::default());
     tracing::info!(config = %config.display(), "watching");
     tokio::spawn(follow::run(config.clone(), default_runtime_dir(), requests_rx, seen_tx));
-    /* Why opening the box, or starting or stopping the daemon, failed, from the blocking task that tried. */
+    /* Why opening the box, starting the daemon or flipping a switch failed, from the task that tried. */
     let (failed_tx, mut failed) = mpsc::unbounded_channel::<String>();
-    /* The daemon stopped from the menu: the tray goes too. */
-    let (stopped_tx, mut stopped) = mpsc::unbounded_channel::<()>();
-    let mut stopping = false;
     loop {
         tokio::select! {
             changed = seen.changed() => {
@@ -79,9 +76,7 @@ async fn main() -> anyhow::Result<()> {
                     anyhow::bail!("the tray icon went away");
                 }
             }
-            Some(()) = stopped.recv() => break,
             Some(why) = failed.recv() => {
-                stopping = false;
                 tracing::warn!(error = %why, "from the menu");
                 if tray.update(|t| t.fail(why)).await.is_none() {
                     anyhow::bail!("the tray icon went away");
@@ -99,15 +94,13 @@ async fn main() -> anyhow::Result<()> {
                         });
                         continue;
                     }
-                    Some(Action::StopCopland) => {
-                        if stopping {
-                            continue;
-                        }
-                        stopping = true;
-                        let (config, failed, stopped) = (config.clone(), failed_tx.clone(), stopped_tx.clone());
-                        tokio::task::spawn_blocking(move || match service::stop_daemon(&config) {
-                            Ok(_) => drop(stopped.send(())),
-                            Err(e) => drop(failed.send(format!("stopping the daemon: {e:#}"))),
+                    Some(Action::Switch { agent, on }) => {
+                        let (config, failed) = (config.clone(), failed_tx.clone());
+                        /* The daemon hears the switch on its socket; its status shows it then. */
+                        tokio::spawn(async move {
+                            if let Err(e) = host_switch::set(&config, &agent, on).await {
+                                let _ = failed.send(format!("{e:#}"));
+                            }
                         });
                         continue;
                     }
@@ -132,9 +125,8 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `copland-daemon start --config <config>`, as the launcher runs it: the service when one is
-/// installed (and the tray's unit, which finds this tray holding the lock and leaves), else a
-/// daemon for this session. Run as its own process, so a session daemon isn't the tray's child.
+/// `copland-daemon start --config <config>`: the service when one is installed (and the tray's
+/// unit, which finds this tray holding the lock and leaves), else a daemon for this session. Run as its own process, so a session daemon isn't the tray's child.
 #[cfg(target_os = "linux")]
 fn start(config: &std::path::Path) -> anyhow::Result<()> {
     use anyhow::Context;
