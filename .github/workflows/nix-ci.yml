@@ -1,4 +1,4 @@
-# The daemon flake's checks (COPL-217): its home-manager module evaluated
+# The flake's checks (COPL-217): its home-manager module evaluated
 # in a home configuration and the units it renders compared with
 # release/copland-daemon.service (daemon/nix/checks.nix). The checks use a
 # stub package, so this builds no GPUI and needs no cache; `nix flake
@@ -11,8 +11,8 @@ name: nix-ci
 on:
   pull_request:
     paths:
-      - "daemon/flake.nix"
-      - "daemon/flake.lock"
+      - "flake.nix"
+      - "flake.lock"
       - "daemon/nix/**"
       - "daemon/Cargo.toml"
       - "daemon/release/copland-daemon.service"
@@ -34,4 +34,4 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31.11.1
-      - run: nix flake check -L ./daemon
+      - run: nix flake check -L .

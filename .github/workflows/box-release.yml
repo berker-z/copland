@@ -249,10 +249,10 @@ jobs:
           skipPush: true
 
       - name: Build the dependencies
-        run: nix build -L ./daemon#deps
+        run: nix build -L .#deps
 
       - name: Build
-        run: nix build -L ./daemon#default
+        run: nix build -L .#default
 
       # The package and its closure; paths cache.nixos.org already has
       # (Vulkan, Wayland and the rest of nixpkgs) are not stored again.
@@ -260,16 +260,16 @@ jobs:
         if: env.CACHIX_AUTH_TOKEN != '' && (needs.version.outputs.publish == 'true' || inputs.push_cache)
         run: |
           if [ "${{ matrix.system }}" = x86_64-linux ]; then
-            nix path-info ./daemon#deps ./daemon#default | cachix push "$CACHIX_CACHE"
+            nix path-info .#deps .#default | cachix push "$CACHIX_CACHE"
           else
-            nix path-info ./daemon#default | cachix push "$CACHIX_CACHE"
+            nix path-info .#default | cachix push "$CACHIX_CACHE"
           fi
 
       - name: Check the binaries
         run: |
-          test "$(nix run ./daemon#daemon -- --version)" = "copland-daemon $VERSION"
-          test "$(nix run ./daemon#tray -- --version)" = "copland-tray $VERSION"
-          test "$(nix run ./daemon -- --version)" = "copland-box $VERSION"
+          test "$(nix run .#daemon -- --version)" = "copland-daemon $VERSION"
+          test "$(nix run .#tray -- --version)" = "copland-tray $VERSION"
+          test "$(nix run . -- --version)" = "copland-box $VERSION"
 
   publish:
     name: Publish the release
