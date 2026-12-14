@@ -303,7 +303,17 @@ The daemon's window keeps a copy of the table in `daemon/box/src/theme.rs`; add 
   `text-accent`: "berker-z/dev is working on this. It sees new comments
   at its next step." for a run whose runtime asks for them at every step
   (the heartbeat hook), "...when it next reads the task." for any other.
-  Nothing for a lapsed claim or a closed task.
+  Nothing for a lapsed claim or a closed task. For the run's owner it is
+  followed by the run's steps (COPL-278), indented behind a
+  `border-divider` rule: a `text-faint` head ("run 8f31 on wired · since
+  … · $0.84 · …", then "· possibly stuck" in `text-red`), and one line per
+  step, newest first, the newest in `text-ink`, each with its time in
+  `text-faint`.
+- The /wired status strip's now-line for a running agent (COPL-278): its
+  name, a `text-yellow` ● (`text-red` when it looks stuck), the task, the
+  box in `text-faint`, the elapsed time, then the current step and how
+  long ago in `text-muted` (`text-red` when stuck, cut to 28 characters),
+  and the cost so far in `text-faint`.
 - `src/features/wired/`: the /wired pane, the one place the app draws
   pixel art. `scene.ts` draws on a canvas in logo pixels (LogoMark's
   16-unit grid: the same rectangles, a 2×2 lamp on each head) and the

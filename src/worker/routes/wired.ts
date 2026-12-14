@@ -19,11 +19,15 @@
    (agentHosts in hosts.ts); a live task says the host its run started on.
    Each host also says whether its owner turned it on (COPL-263), when it
    last reported and the runtimes it can start, for the pane's switches
-   (COPL-267).
+   (COPL-267). A live task also carries its run's current step, whether it
+   looks stuck and what it has cost so far (COPL-278), from the run's row
+   it already reads.
    It writes nothing, so it notifies
    nobody; the pane refetches on the board topic, which every task move,
    claim and run ending already sends to everyone on the board, the owner
-   included. A claim that lapses sends nothing, so the pane also polls.
+   included, and on the runs topic, which a run's steps send its owner a
+   few seconds apart at most. A claim that lapses sends nothing, so the
+   pane also polls.
 
    GET /api/wired?tasks=a,b (COPL-211) is the same read for only the tasks
    named, at most MAX_TASKS: the box asks it for the tasks a live event
@@ -36,7 +40,8 @@ import type { Viewer, Wired, WiredPart, WiredTask } from "@/domain/types";
 import { boardsFor } from "../access";
 import type { Env } from "../env";
 import { badRequest, json } from "../http";
-import { LIVE_CLAIM } from "../repo/runs";
+import { runStuck, type RunKind } from "@/domain/runs";
+import { LIVE_CLAIM, stepOf, storedUsage } from "../repo/runs";
 import { agentHosts } from "./hosts";
 
 export const DONE_WINDOW_HOURS = 24;
@@ -56,6 +61,13 @@ interface Row {
   claimed_at: string | null;
   /** The live claim's run's host, when its launcher named one. */
   host: string | null;
+  /** The live claim's run's kind, start, current step and live usage (COPL-278); null without a live claim. */
+  run_kind: RunKind | null;
+  run_started_at: string | null;
+  step_tool: string | null;
+  step_target: string | null;
+  step_at: string | null;
+  live_usage: string | null;
 }
 
 interface Stage {
@@ -184,7 +196,13 @@ async function rows(db: D1Database, me: string, w: string, args: string[]): Prom
       `WITH w(id) AS (${w})
        SELECT t.id, t.board_id, t.number, t.title, t.stage_id, t.completed_at, t.updated_at, t.rank, u.id AS agent_id,
               CASE WHEN c.user_id = u.id AND ${LIVE_CLAIM} THEN c.claimed_at END AS claimed_at,
-              CASE WHEN c.user_id = u.id AND ${LIVE_CLAIM} THEN r.host END AS host
+              CASE WHEN c.user_id = u.id AND ${LIVE_CLAIM} THEN r.host END AS host,
+              CASE WHEN c.user_id = u.id AND ${LIVE_CLAIM} THEN r.kind END AS run_kind,
+              CASE WHEN c.user_id = u.id AND ${LIVE_CLAIM} THEN r.started_at END AS run_started_at,
+              CASE WHEN c.user_id = u.id AND ${LIVE_CLAIM} THEN r.step_tool END AS step_tool,
+              CASE WHEN c.user_id = u.id AND ${LIVE_CLAIM} THEN r.step_target END AS step_target,
+              CASE WHEN c.user_id = u.id AND ${LIVE_CLAIM} THEN r.step_at END AS step_at,
+              CASE WHEN c.user_id = u.id AND ${LIVE_CLAIM} THEN r.live_usage END AS live_usage
          FROM w
          CROSS JOIN task_assignees ta ON ta.task_id = w.id
          CROSS JOIN users u ON u.id = ta.user_id AND u.owner_id = ?1 AND u.kind = 'agent' AND u.disabled_at IS NULL
@@ -235,6 +253,12 @@ function sort(results: Row[], { keys, stages }: Places): { poles: Poles; doneCou
       since,
       live,
       host: live ? row.host : null,
+      step: live ? stepOf(row) : null,
+      stuck:
+        live && row.run_kind !== null && row.run_started_at !== null
+          ? runStuck({ status: "running", kind: row.run_kind, startedAt: row.run_started_at, stepAt: row.step_at })
+          : false,
+      costUsd: live ? (storedUsage(row.live_usage)?.costUsd ?? null) : null,
       stage: stage.position,
       rank: row.rank,
     });

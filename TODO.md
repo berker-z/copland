@@ -45,6 +45,20 @@ of it is in, the daemon runs as an always-on service on every machine.
       runtimes and an `[on ]`/`[off]` switch; one that would send a run home
       asks first, saying it hands off and is stopped within 15 minutes.
 
+### What a run is doing, live (COPL-277)
+
+- [x] The server keeps a run's steps (COPL-278, migration 0051):
+      `POST /api/runs/:id/steps` takes steps ({ tool, target, at }, never
+      output or contents) and live usage from the run's launcher, or from a
+      hook through the MCP's `heartbeat`; the run keeps its last 20 and its
+      current step. `GET /api/runs/:id` and `/api/wired` carry the step,
+      stuck and the cost so far, `GET /api/tasks/:id/run` the 20 steps for
+      the run's owner; /wired's status strip and the task modal show them;
+      the MCP's whoami and get_task too (checks/steps.check.ts).
+- [ ] The daemon streams the runtime's output, writes the run log as it
+      goes and reports each step (COPL-279); the box and the tray show the
+      current step, `copland-daemon tail` follows a run.
+
 ### Desk (proof of concept, COPL-246)
 
 A chat in the app, backed by a small model, that reads boards and steers

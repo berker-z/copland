@@ -24,7 +24,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { SettingsPage } from "@/features/settings/SettingsModal";
-import { BOX_OFF_GRACE_MS } from "@/domain/runs";
+import { BOX_OFF_GRACE_MS, dollars, stepLine } from "@/domain/runs";
 import type { Wired, WiredTask } from "@/domain/types";
 import { send } from "@/lib/api";
 import { KEYS, useWired } from "@/lib/queries";
@@ -265,9 +265,19 @@ function Scene({ data, onOpen, instead }: { data: Wired; onOpen: (t: InboxTarget
   const status: ReactNode[] = data.agents.map((a) => {
     if (a.paused) return <span key={a.id} className="text-faint">{a.name} paused</span>;
     const w = live.find((t) => t.agentId === a.id);
+    /* Its now-line (COPL-278): the task, the box, how long, its current step and how long ago, what it has cost so far. */
     return w ? (
-      <span key={a.id}>
-        {a.name} <span className="text-yellow">●</span> {w.key} {elapsed(w.since, now)}
+      <span key={a.id} title={w.stuck ? "possibly stuck: on the same step for 10 minutes, or no step yet" : undefined}>
+        {a.name} <span className={w.stuck ? "text-red" : "text-yellow"}>●</span> {w.key}
+        {w.host && <span className="text-faint"> @{w.host}</span>} {elapsed(w.since, now)}
+        {w.step && (
+          <span className={w.stuck ? "text-red" : "text-muted"}>
+            {" · "}
+            <span className="inline-block max-w-[28ch] truncate align-bottom">{stepLine(w.step)}</span> {elapsed(w.step.at, now)} ago
+          </span>
+        )}
+        {!w.step && w.stuck && <span className="text-red"> · no step yet</span>}
+        {w.costUsd !== null && <span className="text-faint"> · {dollars(w.costUsd)}</span>}
       </span>
     ) : (
       <span key={a.id}>{a.name} ○</span>
