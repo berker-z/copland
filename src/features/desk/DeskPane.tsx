@@ -16,8 +16,9 @@
    again or lets it go. Afterwards the block says how it ended, with the
    new keys.
 
-   News (COPL-256), what moved on its own on work Desk touched (a reply, a
-   comment, a move, a run ending), is a `text-xs` line with a left rule,
+   News (COPL-256), what reached Desk's inbox besides its owner's requests
+   (an agent's reply, a comment on a card it is part of, someone else's
+   mention, COPL-281), is a `text-xs` line with a left rule,
    placed among the rest by time. The model doesn't write it.
 
    The box at the bottom grows to four lines; enter sends, shift+enter

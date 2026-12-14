@@ -143,31 +143,29 @@ export function parseDeskDecision(message: { callId?: unknown; approve?: unknown
 /* ------------------------------------------------------------ news --- */
 
 /**
- * News (COPL-256): what moved on its own, said in the chat without the
- * model. The Desk object hears the live events Copland already sends to
- * the Desk agent's hub (an inbox item for it, a change on a board it is
- * on), and when one is about a message to Desk or a task it watches (one
- * it moved, commented on, updated, messaged about or proposed), it reads
- * what happened (repo/desk.ts deskNews) and keeps a line per thing.
+ * Desk's work queue is its unread inbox, like any agent's (COPL-281). Only
+ * an inbox item for the Desk agent wakes the object: its hub passes on the
+ * events that carry the "inbox" topic and nothing else (worker/live.ts).
+ * Woken, it reads every unread item (repo/desk.ts deskInbox), oldest
+ * first. Its owner's mentions and messages are requests, each a turn for
+ * the model (deskAsked); everything else (a comment on a card it took part
+ * in, someone else's mention, an agent's reply) is news, a line in the
+ * chat said without the model (deskNewsText).
  */
-export interface DeskNews {
-  source: "inbox" | "event" | "comment" | "run";
+export interface DeskInboxItem {
+  id: string;
   /** ISO time. */
   at: string;
-  /** inbox: message or mentioned; event: its kind; run: how it ended. */
+  /** assigned, mentioned, commented, unblocked or message. */
   kind: string;
   task_id: string | null;
   actor: string;
+  actor_id: string;
   key: string | null;
   number: number | null;
-  /** A message's or comment's text, an event's `after` JSON, a run's reason. */
+  /** The comment's or message's text. */
   text: string | null;
-  /** The stage an event moved the task to. */
-  stage?: string | null;
-  /** inbox: the item, who did it, and the message it carries (COPL-256: Desk acts on its owner's). */
-  item_id?: string;
-  actor_id?: string;
-  message_id?: string | null;
+  message_id: string | null;
 }
 
 /**
@@ -176,8 +174,8 @@ export interface DeskNews {
  * answer. Null for anything else: another person's mention is untrusted,
  * like a comment, and stays news.
  */
-export function deskAsked(row: DeskNews, owner: { id: string; handle: string }): string | null {
-  if (row.source !== "inbox" || row.actor_id !== owner.id || !row.text) return null;
+export function deskAsked(row: DeskInboxItem, owner: { id: string; handle: string }): string | null {
+  if (row.actor_id !== owner.id || !row.text) return null;
   if (row.kind === "mentioned" && row.key && row.number !== null) {
     const key = `${row.key}-${row.number}`;
     return `@${owner.handle} mentioned you in a comment on ${key}:\n\n${row.text}\n\nThat is their request: do what it asks with your tools, reading ${key} first. Then answer on ${key} with comment_on_task in a line or two: what you did, or what you need from them. Cards you would create go through propose_cards.`;
@@ -205,43 +203,27 @@ const clip = (text: string, max: number) => {
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 };
 
-const FIELD_WORDS: Record<string, string> = {
-  brief: "notes",
-  assigneeIds: "assignees",
-  labelIds: "labels",
-  dueDate: "due date",
-  startDate: "start date",
-  parentId: "parent",
-  dependsOn: "dependencies",
-};
-
-/** A news row as one line, or null for one not worth a line. `watched` drops mentions the task's own lines already cover. */
-export function deskNewsText(row: DeskNews, watched: ReadonlySet<string>): string | null {
+/**
+ * An inbox item that isn't a request as one line of news, or null for one
+ * not worth a line: the owner's own doings (they know what they did).
+ */
+export function deskNewsText(row: DeskInboxItem, ownerId: string): string | null {
+  if (row.actor_id === ownerId) return null;
   const task = row.key && row.number !== null ? `${row.key}-${row.number}` : null;
   const who = `@${row.actor}`;
-  switch (row.source) {
-    case "inbox":
-      if (row.kind === "message") return `${who} replied${task ? ` about ${task}` : ""}: ${clip(row.text ?? "", 280)}`;
-      if (row.task_id && watched.has(row.task_id)) return null;
+  switch (row.kind) {
+    case "message":
+      return `${who} replied${task ? ` about ${task}` : ""}: ${clip(row.text ?? "", 280)}`;
+    case "mentioned":
       return `${who} mentioned Desk on ${task}: ${clip(row.text ?? "", 200)}`;
-    case "comment":
+    case "commented":
       return `${who} commented on ${task}: ${clip(row.text ?? "", 200)}`;
-    case "run": {
-      const ended = row.kind === "completed" ? "finished" : row.kind;
-      return `${who}'s run on ${task} ${ended}${row.text ? `: ${clip(row.text, 160)}` : ""}`;
-    }
-    case "event": {
-      if (row.kind === "task.deleted") return `${who} deleted ${task}`;
-      if (row.kind === "task.claimed") return `${who} picked up ${task}${row.stage ? `, now in ${row.stage}` : ""}`;
-      if (row.stage) return `${who} moved ${task} to ${row.stage}`;
-      let fields: string[] = [];
-      try {
-        fields = Object.keys(JSON.parse(row.text ?? "{}") as object).filter((k) => !["rank", "completedAt", "followed"].includes(k));
-      } catch {
-        /* Not JSON: say nothing about fields. */
-      }
-      return fields.length ? `${who} changed ${fields.map((f) => FIELD_WORDS[f] ?? f).join(", ")} on ${task}` : null;
-    }
+    case "assigned":
+      return `${who} assigned ${task} to Desk`;
+    case "unblocked":
+      return `${task} can start now`;
+    default:
+      return null;
   }
 }
 

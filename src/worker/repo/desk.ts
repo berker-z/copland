@@ -17,7 +17,7 @@
    its reach, as they should be: Desk steers, it doesn't execute.
    ========================================================================== */
 
-import type { DeskNews } from "@/domain/desk";
+import type { DeskInboxItem } from "@/domain/desk";
 import type { Viewer } from "@/domain/types";
 import { conflict, forbidden } from "../http";
 import type { Changes } from "../live";
@@ -109,57 +109,33 @@ export async function deskViewer(db: D1Database, desk: UserRow): Promise<Viewer 
 }
 
 /**
- * What happened since `since` (an ISO time) that Desk's chat should say
- * (COPL-256), in one batch: messages and mentions to Desk; on the tasks it
- * watches (`watched`, by id), what anyone but Desk and its owner changed
- * or said (they know what they did); and the runs on them that ended.
- * Twenty of each at most per call. The Desk object asks only when an event it
- * hears names one of these (desk.ts hear), never on a timer. Formatting is
- * domain/desk.ts deskNewsText's.
+ * Desk's work queue (COPL-281): every unread item in its inbox, oldest
+ * first, with what the object needs to act on it or tell it as news
+ * (domain/desk.ts deskAsked, deskNewsText). No cursor and no cap: an item
+ * stays here until Desk has dealt with it and marked it read, so anything
+ * that came in while Desk was down is still done.
  */
-export async function deskNews(db: D1Database, deskId: string, watched: string[], since: string): Promise<DeskNews[]> {
-  const ids = JSON.stringify(watched);
-  const [inbox, events, comments, runs] = await db.batch([
-    db
-      .prepare(
-        `SELECT 'inbox' AS source, i.created_at AS at, i.kind, i.task_id, u.handle AS actor, b.key, t.number, COALESCE(m.text, c.text) AS text,
-                i.id AS item_id, i.actor_id, i.message_id
-           FROM inbox_items i JOIN users u ON u.id = i.actor_id
-           LEFT JOIN messages m ON m.id = i.message_id LEFT JOIN comments c ON c.id = i.comment_id
-           LEFT JOIN tasks t ON t.id = i.task_id LEFT JOIN boards b ON b.id = t.board_id
-          WHERE i.user_id = ?1 AND i.kind IN ('message', 'mentioned') AND i.created_at > ?2
-          ORDER BY i.created_at LIMIT 20`,
-      )
-      .bind(deskId, since),
-    db
-      .prepare(
-        `SELECT 'event' AS source, e.created_at AS at, e.kind, e.task_id, u.handle AS actor, b.key, t.number, e.after AS text, s.name AS stage
-           FROM events e JOIN users u ON u.id = e.actor_id JOIN tasks t ON t.id = e.task_id JOIN boards b ON b.id = t.board_id
-           LEFT JOIN stages s ON s.id = json_extract(e.after, '$.stageId')
-          WHERE e.task_id IN (SELECT value FROM json_each(?3)) AND e.created_at > ?2
-            AND e.actor_id NOT IN (?1, (SELECT owner_id FROM users WHERE id = ?1))
-            AND e.kind IN ('task.updated', 'task.claimed', 'task.deleted')
-          ORDER BY e.created_at LIMIT 20`,
-      )
-      .bind(deskId, since, ids),
-    db
-      .prepare(
-        `SELECT 'comment' AS source, c.created_at AS at, 'comment' AS kind, c.task_id, u.handle AS actor, b.key, t.number, c.text
-           FROM comments c JOIN users u ON u.id = c.author_id JOIN tasks t ON t.id = c.task_id JOIN boards b ON b.id = t.board_id
-          WHERE c.task_id IN (SELECT value FROM json_each(?3)) AND c.created_at > ?2
-            AND c.author_id NOT IN (?1, (SELECT owner_id FROM users WHERE id = ?1))
-          ORDER BY c.created_at LIMIT 20`,
-      )
-      .bind(deskId, since, ids),
-    db
-      .prepare(
-        `SELECT 'run' AS source, r.ended_at AS at, r.status AS kind, r.task_id, u.handle AS actor, b.key, t.number, r.reason AS text
-           FROM runs r JOIN users u ON u.id = r.user_id JOIN tasks t ON t.id = r.task_id JOIN boards b ON b.id = t.board_id
-          WHERE r.task_id IN (SELECT value FROM json_each(?2)) AND r.ended_at > ?1
-          ORDER BY r.ended_at LIMIT 20`,
-      )
-      .bind(since, ids),
-  ]);
-  const rows = [inbox, events, comments, runs].flatMap((r) => (r.results ?? []) as DeskNews[]);
-  return rows.sort((a, b) => a.at.localeCompare(b.at));
+export async function deskInbox(db: D1Database, deskId: string): Promise<DeskInboxItem[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT i.id, i.created_at AS at, i.kind, i.task_id, u.handle AS actor, i.actor_id, b.key, t.number,
+              COALESCE(m.text, c.text) AS text, i.message_id
+         FROM inbox_items i JOIN users u ON u.id = i.actor_id
+         LEFT JOIN messages m ON m.id = i.message_id LEFT JOIN comments c ON c.id = i.comment_id
+         LEFT JOIN tasks t ON t.id = i.task_id LEFT JOIN boards b ON b.id = t.board_id
+        WHERE i.user_id = ?1 AND i.read_at IS NULL
+        ORDER BY i.created_at, i.id`,
+    )
+    .bind(deskId)
+    .all<DeskInboxItem>();
+  return results;
+}
+
+/** Mark these of Desk's inbox items read, once dealt with. */
+export async function markDeskRead(db: D1Database, deskId: string, ids: string[], at: string): Promise<void> {
+  if (!ids.length) return;
+  await db
+    .prepare(`UPDATE inbox_items SET read_at = ?3 WHERE user_id = ?1 AND id IN (SELECT value FROM json_each(?2)) AND read_at IS NULL`)
+    .bind(deskId, JSON.stringify(ids), at)
+    .run();
 }

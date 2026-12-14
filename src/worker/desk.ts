@@ -44,7 +44,6 @@ import {
   deskNewsText,
   NEWS_IN_PROMPT,
   NEWS_KEPT,
-  type DeskNews,
   type DeskNewsLine,
   parseDeskDecision,
   parseDeskSay,
@@ -54,7 +53,7 @@ import {
   type DeskServerMessage,
   type Proposal,
 } from "@/domain/desk";
-import type { LiveEvent } from "@/domain/live";
+import { deskWakes, type LiveEvent } from "@/domain/live";
 import type { Viewer } from "@/domain/types";
 import type { Env } from "./env";
 import { forbidden } from "./http";
@@ -62,7 +61,7 @@ import { runApi } from "./index";
 import { apiCaller } from "./integrations";
 import { Changes, forwardToDesk } from "./live";
 import { runTool, toolDefinitions } from "./mcp";
-import { deskNews, deskViewer, ensureDesk, findDesk, joinDeskBoards } from "./repo/desk";
+import { deskInbox, deskViewer, ensureDesk, findDesk, joinDeskBoards, markDeskRead } from "./repo/desk";
 import { nowIso } from "./http";
 import { findUserById } from "./repo/users";
 import { asVia } from "./tokens";
@@ -98,8 +97,8 @@ function withMaxTokens<P extends { streamSimple: (...args: never[]) => unknown }
 const USER_HEADER = "x-copland-desk-user";
 const ORIGIN_HEADER = "x-copland-desk-origin";
 const DESK_HEADER = "x-copland-desk-agent";
-/** How many tasks Desk watches for news at once, newest first. */
-const WATCH_MAX = 50;
+/** Pi's operation id for the turn an inbox item asked for: submitting it again is a no-op. */
+const OPERATION = (itemId: string) => `inbox:${itemId}`;
 
 /** The person's answer to a proposal, delivered to its parked call under the call's id. */
 const DECISION = defineSignal({ name: "copland.desk-decision", version: 1, schema: obj({ approve: bool() }) });
@@ -155,9 +154,6 @@ export class Desk extends DurableObject<Env> {
               replay: DESK_WRITES.has(tool.name) ? "unsafe" : "safe",
               execute: async (args) => {
                 const { text, isError } = await this.call(tool.name, args);
-                /* A task it changed, or messaged someone about, is one whose news it reports. */
-                const task = (args as { task?: unknown }).task;
-                if (!isError && DESK_WRITES.has(tool.name) && typeof task === "string") await this.watchTasks([task]);
                 return { output: [{ type: "text", text: text.length > RESULT_MAX ? `${text.slice(0, RESULT_MAX)}\n…(cut)` : text }], isError };
               },
             }),
@@ -221,7 +217,6 @@ export class Desk extends DurableObject<Env> {
       if (key) made.push(`${key} ${card.title}`);
       else failed.push(`"${card.title}": ${text.slice(0, 200)}`);
     }
-    await this.watchTasks(made.map((m) => m.split(" ")[0]));
     return [`Approved: created ${made.length} of ${proposal.cards.length}.`, ...made, ...failed.map((f) => `Not created ${f}`)].join("\n");
   }
 
@@ -260,98 +255,98 @@ export class Desk extends DurableObject<Env> {
     return asVia("Desk", () => runTool(name, args, { viewer, call, origin }));
   }
 
-  /* ----------------------------------------------------------- news --- */
-
-  /**
-   * Watch these tasks (keys) for news: the newest WATCH_MAX, by id. The
-   * first watch starts the news clock, so nothing older is told.
-   */
-  private async watchTasks(keys: string[]): Promise<void> {
-    const parsed = keys.map((k) => /^([A-Za-z][A-Za-z0-9]*)-(\d+)$/.exec(k.trim())).filter((m) => m !== null);
-    if (!parsed.length) return;
-    const { results } = await this.env.DB.prepare(
-      `SELECT t.id FROM tasks t JOIN boards b ON b.id = t.board_id
-        WHERE (b.key, t.number) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?1))`,
-    )
-      .bind(JSON.stringify(parsed.map((m) => [m[1].toUpperCase(), Number(m[2])])))
-      .all<{ id: string }>();
-    const held = (await this.ctx.storage.get<string[]>("watch")) ?? [];
-    const watch = [...held.filter((id) => !results.some((r) => r.id === id)), ...results.map((r) => r.id)].slice(-WATCH_MAX);
-    await this.ctx.storage.put("watch", watch);
-    if (!(await this.ctx.storage.get("news-since"))) await this.ctx.storage.put("news-since", new Date().toISOString());
-  }
+  /* ---------------------------------------------------------- inbox --- */
 
   /** The news kept, oldest first. */
   private async news(): Promise<DeskNewsLine[]> {
     return (await this.ctx.storage.get<DeskNewsLine[]>("news")) ?? [];
   }
 
-  private hearing: Promise<void> = Promise.resolve();
+  private working: Promise<void> = Promise.resolve();
+  /** Requests whose answer this instance is waiting on, by inbox item. */
+  private readonly answering = new Set<string>();
 
   /**
-   * Called over RPC by the Desk agent's hub with each live event it gets
-   * (live.ts forwardToDesk). Most are nothing to Desk: a change on one of
-   * the owner's boards to a task it doesn't watch costs only a storage read
-   * here. An inbox change, or one naming a watched task, reads what
-   * happened since the last news (repo/desk.ts deskNews), keeps a line per
-   * thing and sends the news to every open pane. A mention or message from
-   * its owner is a request (COPL-256): it is put to the model as a turn of
-   * its own, and its inbox item marked read. Anything else never runs the
-   * model, which sees the latest news in its prompt next time it is asked.
-   * One at a time, so two events never tell the same thing twice.
+   * Called over RPC by the Desk agent's hub with each event that touched
+   * Desk's inbox (live.ts forwardToDesk, COPL-281): the only thing that
+   * wakes the object besides its pane and its owner opening the app. Board
+   * changes never get here.
    */
   async hear(event: LiveEvent): Promise<void> {
-    this.hearing = this.hearing.then(() => this.takeNews(event)).catch((error: unknown) => console.warn("desk news failed", error));
-    await this.hearing;
+    if (deskWakes(event)) await this.work();
   }
 
-  private async takeNews(event: LiveEvent): Promise<void> {
-    const watch = new Set((await this.ctx.storage.get<string[]>("watch")) ?? []);
-    const inbox = event.topics.includes("inbox");
-    if (!inbox && !(event.tasks ?? []).some((id) => watch.has(id))) return;
-    const [deskId, since] = await Promise.all([this.ctx.storage.get<string>("desk"), this.ctx.storage.get<string>("news-since")]);
-    if (!deskId) return;
-    const from = since ?? new Date().toISOString();
-    const rows = await deskNews(this.env.DB, deskId, [...watch], from);
-    if (!since) await this.ctx.storage.put("news-since", from);
-    if (!rows.length) return;
-    const fresh = rows
-      .map((row, i) => ({ row, text: deskNewsText(row, watch), i }))
-      .filter((n): n is { row: DeskNews; text: string; i: number } => n.text !== null)
-      .map(({ row, text, i }) => ({ id: `${Date.parse(row.at)}-${i}`, at: Date.parse(row.at), text }));
-    const news = [...(await this.news()), ...fresh].slice(-NEWS_KEPT);
-    await this.ctx.storage.put({ news, "news-since": rows[rows.length - 1].at });
-    await this.actOn(rows);
-    if (!fresh.length) return;
-    const message = { type: "news", lines: news } as const;
-    for (const socket of this.ctx.getWebSockets()) this.send(socket, message);
+  /** Work through the inbox, one pass at a time, so two wakes never tell the same thing twice. */
+  private work(): Promise<void> {
+    this.working = this.working.then(() => this.takeInbox()).catch((error: unknown) => console.warn("desk inbox failed", error));
+    return this.working;
   }
 
-  /** Its owner's mentions and messages among `rows`, each put to the model, and their inbox items marked read. */
-  private async actOn(rows: DeskNews[]): Promise<void> {
-    const who = await this.who();
+  /**
+   * Every unread item in Desk's inbox, oldest first (repo/desk.ts
+   * deskInbox). A mention or message from its owner is a request: put to
+   * the model as a turn of its own (request), its item marked read once
+   * the turn has settled. Anything else is news, a line in the chat the
+   * model never writes, marked read at once. The model sees the latest
+   * news in its prompt next time it is asked.
+   */
+  private async takeInbox(): Promise<void> {
+    const [deskId, who] = await Promise.all([this.ctx.storage.get<string>("desk"), this.who()]);
     const owner = who ? await findUserById(this.env.DB, who.userId) : null;
-    if (!owner) return;
-    const asked = rows.flatMap((row) => {
-      const text = deskAsked(row, owner);
-      return text && row.item_id ? [{ text, item: row.item_id }] : [];
-    });
-    if (!asked.length) return;
-    await this.env.DB.prepare(`UPDATE inbox_items SET read_at = ?2 WHERE id IN (SELECT value FROM json_each(?1)) AND read_at IS NULL`)
-      .bind(JSON.stringify(asked.map((a) => a.item)), nowIso())
-      .run();
+    if (!deskId || !owner) return;
+    const items = await deskInbox(this.env.DB, deskId);
+    if (!items.length) return;
+    const fresh: DeskNewsLine[] = [];
+    const told: string[] = [];
+    for (const item of items) {
+      const asked = deskAsked(item, owner);
+      if (asked) {
+        await this.request(deskId, item.id, asked);
+        continue;
+      }
+      const text = deskNewsText(item, owner.id);
+      if (text) fresh.push({ id: item.id, at: Date.parse(item.at), text });
+      told.push(item.id);
+    }
+    if (fresh.length) {
+      const news = [...(await this.news()), ...fresh].slice(-NEWS_KEPT);
+      await this.ctx.storage.put("news", news);
+      const message = { type: "news", lines: news } as const;
+      for (const socket of this.ctx.getWebSockets()) this.send(socket, message);
+    }
+    await markDeskRead(this.env.DB, deskId, told, nowIso());
+  }
+
+  /**
+   * One of its owner's requests, given to Pi once: the item's id is the
+   * operation's, so a later pass submitting it again changes nothing. Its
+   * item is marked read when Pi has settled the turn, answered or not (a
+   * failed run says so in the chat). An eviction in between leaves it
+   * unread, and the next pass waits on it again.
+   */
+  private async request(deskId: string, itemId: string, text: string): Promise<void> {
     await this.watch();
-    for (const { text } of asked) await this.harness.submit(text);
+    await this.harness.submit(text, { operationId: OPERATION(itemId), onAbort: "keep" });
+    if (this.answering.has(itemId)) return;
+    this.answering.add(itemId);
+    void this.harness
+      .wait(OPERATION(itemId))
+      .then(() => markDeskRead(this.env.DB, deskId, [itemId], nowIso()))
+      .catch((error: unknown) => console.warn("desk request failed", error))
+      .finally(() => this.answering.delete(itemId));
   }
 
   /**
    * Called by deskOn (COPL-256) whenever its owner opens the app: whose Desk
    * it is and the origin its links point at, as the pane's socket says, so it
-   * can act on a mention before the pane was ever opened.
+   * can act on a mention before the pane was ever opened. Then it works
+   * through its inbox, so what came in while it couldn't is done now.
    */
   async setup(userId: string, origin: string, deskId: string): Promise<void> {
     await this.ctx.storage.put({ user: userId, origin, desk: deskId });
-    if (!(await this.ctx.storage.get("news-since"))) await this.ctx.storage.put("news-since", new Date().toISOString());
+    /* What the news feed kept before COPL-281: a watch list and a cursor, which nothing reads now. */
+    await this.ctx.storage.delete(["watch", "news-since"]);
+    await this.work();
   }
 
   /** The latest news, for the model: it hears of things only when it is next asked. */

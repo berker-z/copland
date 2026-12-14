@@ -95,13 +95,13 @@ t("a board its owner makes or joins gets it at once (deskJoins)", !!db.prepare(`
 
 /* What Desk acts on (COPL-256): its owner's mentions and messages, nobody else's. */
 const sams = { id: "sam", handle: "sam" };
-const mention = { source: "inbox" as const, at: "2026-12-14T07:14:21.949Z", kind: "mentioned", task_id: "t", actor: "sam", actor_id: "sam", key: "COPL", number: 31, text: "@sam/desk close this out", item_id: "i1" };
+const mention = { id: "i1", at: "2026-12-14T07:14:21.949Z", kind: "mentioned", task_id: "t", actor: "sam", actor_id: "sam", key: "COPL", number: 31, text: "@sam/desk close this out", message_id: null };
 const asked = deskAsked(mention, sams);
 t("its owner's mention is a request, naming the card and how to answer", !!asked && asked.includes("COPL-31") && asked.includes("close this out") && asked.includes("comment_on_task"));
 t("someone else's mention stays news", deskAsked({ ...mention, actor: "ada", actor_id: "ada" }, sams) === null);
 const msg = deskAsked({ ...mention, kind: "message", key: null, number: null, task_id: null, message_id: "m1" }, sams);
 t("its owner's message is answered with send_message", !!msg && msg.includes('reply_to: "m1"'));
-t("other news is never a request", deskAsked({ ...mention, source: "comment", kind: "comment" }, sams) === null);
+t("its owner's plain comment on a card Desk is part of is never a request", deskAsked({ ...mention, kind: "commented" }, sams) === null);
 
 db.exec(`UPDATE agents SET paused_at = '2026-12-14' WHERE user_id = '${made.id}'`);
 t("a paused Desk has no viewer, so it can't act", (await deskViewer(real, made)) === null);
@@ -196,37 +196,54 @@ t("ticked ones add to it, without doubling", ((await deskViewer(real, fresh))!.a
 db.exec(`DELETE FROM agent_grants WHERE agent_id = '${fresh.id}'`);
 t("the pane says it read the calendar, and which days", actionWhat("list_events", { from: "2026-12-14", days: 7 }) === "read your calendar 2026-12-14, 7 days" && actionWhat("list_events", {}) === "read your calendar today");
 
-/* --- news (COPL-256) --- */
-const { deskNews } = await import("../src/worker/repo/desk.ts");
+/* --- the inbox is Desk's work queue (COPL-281) --- */
+const { deskInbox, markDeskRead } = await import("../src/worker/repo/desk.ts");
 const { deskNewsText, withNews } = await import("../src/domain/desk.ts");
+const { deskWakes } = await import("../src/domain/live.ts");
 db.exec(`
-  INSERT INTO events (id, board_id, task_id, actor_id, kind, after, created_at) VALUES
-    ('n1', 'b5', 't5', 'ada', 'task.updated', '{"stageId":"s5a"}', '2030-01-01T00:00:01.000Z'),
-    ('n2', 'b5', 't5', 'sam', 'task.updated', '{"stageId":"s5b"}', '2030-01-01T00:00:02.000Z'),
-    ('n3', 'b5', 't5', 'ada', 'task.updated', '{"dueDate":"2030-02-01","rank":3}', '2030-01-01T00:00:03.000Z');
-  INSERT INTO comments (id, task_id, author_id, text, created_at) VALUES ('nc1', 't5', 'ada', 'Done on my side', '2030-01-01T00:00:04.000Z'),
-    ('nc2', 't2', 'ada', 'Not watched', '2030-01-01T00:00:04.000Z');
+  UPDATE inbox_items SET read_at = '2029-01-01' WHERE user_id = '${fresh.id}';
+  INSERT INTO comments (id, task_id, author_id, text, created_at) VALUES
+    ('nc1', 't5', 'sam', '@sam/desk close this out', '2020-01-01T00:00:01.000Z'),
+    ('nc2', 't5', 'ada', 'Done on my side', '2030-01-01T00:00:04.000Z'),
+    ('nc3', 't5', 'sam', 'thanks all', '2030-01-01T00:00:06.000Z');
   INSERT INTO messages (id, sender_id, recipient_id, text, created_at) VALUES ('nm1', 'sam', '${fresh.id}', 'On it, will report back', '2030-01-01T00:00:05.000Z');
-  INSERT INTO inbox_items (id, user_id, kind, message_id, actor_id, created_at) VALUES ('ni1', '${fresh.id}', 'message', 'nm1', 'sam', '2030-01-01T00:00:05.000Z');
+  INSERT INTO inbox_items (id, user_id, kind, board_id, task_id, comment_id, message_id, actor_id, created_at) VALUES
+    ('ni3', '${fresh.id}', 'commented', 'b5', 't5', 'nc2', NULL, 'ada', '2030-01-01T00:00:04.000Z'),
+    ('ni1', '${fresh.id}', 'mentioned', 'b5', 't5', 'nc1', NULL, 'sam', '2020-01-01T00:00:01.000Z'),
+    ('ni4', '${fresh.id}', 'message', NULL, NULL, NULL, 'nm1', 'sam', '2030-01-01T00:00:05.000Z'),
+    ('ni5', '${fresh.id}', 'commented', 'b5', 't5', 'nc3', NULL, 'sam', '2030-01-01T00:00:06.000Z'),
+    ('ni6', '${fresh.id}', 'mentioned', 'b5', 't5', 'nc2', NULL, 'ada', '2029-01-01T00:00:00.000Z'),
+    ('ni7', 'sam', 'commented', 'b5', 't5', 'nc2', NULL, 'ada', '2030-01-01T00:00:04.000Z');
 `);
-const news = await deskNews(real, fresh.id, ["t5"], "2029-12-31T00:00:00.000Z");
-const watchedSet = new Set(["t5"]);
-const told = news.map((n) => deskNewsText(n, watchedSet));
+const queue = await deskInbox(real, fresh.id);
+t("its queue is every unread item of its own, oldest first, however old", queue.map((i) => i.id).join(",") === "ni1,ni6,ni3,ni4,ni5");
 t(
-  "news on a watched task: others' moves, field changes and comments, oldest first, not the owner's own or Desk's",
-  told.join(" | ") === "@ada moved NEW-1 to todo | @ada changed due date on NEW-1 | @ada commented on NEW-1: Done on my side | @sam replied: On it, will report back",
+  "its owner's mention, from long ago, and message are requests; the rest are not",
+  queue.filter((i) => deskAsked(i, sams)).map((i) => i.id).join(",") === "ni1,ni4" && deskAsked(queue[0], sams)!.includes("NEW-1") && deskAsked(queue[0], sams)!.includes("close this out"),
 );
 t(
-  "an unwatched task's comment is no news",
-  !told.some((s) => s?.includes("Not watched")) && (await deskNews(real, fresh.id, [], "2029-12-31T00:00:00.000Z")).every((n) => n.source === "inbox"),
+  "the rest is news: others' comments and mentions, not the owner's own",
+  queue
+    .filter((i) => !deskAsked(i, sams))
+    .map((i) => deskNewsText(i, "sam"))
+    .map(String)
+    .join(" | ") === "@ada mentioned Desk on NEW-1: Done on my side | @ada commented on NEW-1: Done on my side | null",
 );
-t("nothing before the cursor comes again", (await deskNews(real, fresh.id, ["t5"], "2030-01-01T00:00:05.000Z")).length === 0);
-const runRow = { source: "run", at: "", kind: "completed", task_id: "t5", actor: "sam/dev", key: "NEW", number: 1, text: "shipped" } as const;
 t(
-  "a run ending, a mention elsewhere, and none for a mention on a watched task (its comment line says it)",
-  deskNewsText(runRow, watchedSet) === "@sam/dev's run on NEW-1 finished: shipped" &&
-    deskNewsText({ ...runRow, source: "inbox", kind: "mentioned", task_id: "t2", key: "ADA", text: "@sam/desk look" }, watchedSet) === "@sam/dev mentioned Desk on ADA-1: @sam/desk look" &&
-    deskNewsText({ ...runRow, source: "inbox", kind: "mentioned" }, watchedSet) === null,
+  "an agent's reply, an assignment and an unblocked card each make a line",
+  deskNewsText({ ...queue[3], actor: "sam/dev", actor_id: "dev" }, "sam") === "@sam/dev replied: On it, will report back" &&
+    deskNewsText({ ...queue[2], kind: "assigned" }, "sam") === "@ada assigned NEW-1 to Desk" &&
+    deskNewsText({ ...queue[2], kind: "unblocked" }, "sam") === "NEW-1 can start now",
+);
+await markDeskRead(real, fresh.id, ["ni1", "ni3", "ni7"], "2030-01-02T00:00:00.000Z");
+t(
+  "marked read, an item leaves the queue; nobody else's is touched",
+  (await deskInbox(real, fresh.id)).map((i) => i.id).join(",") === "ni6,ni4,ni5" &&
+    !(db.prepare(`SELECT read_at FROM inbox_items WHERE id = 'ni7'`).get() as { read_at: string | null }).read_at,
+);
+t(
+  "only an event that touched its inbox wakes Desk; a board change doesn't",
+  deskWakes({ topics: ["board", "inbox"], tab: null, board: "b5" }) && !deskWakes({ topics: ["board"], tab: null, board: "b5", tasks: ["t5"] }),
 );
 const placed = withNews(
   [
@@ -241,9 +258,15 @@ const placed = withNews(
 );
 t("news is placed among the lines by time", placed.map((l) => l.id).join(",") === "a,r,news-x,b,news-y");
 const fsMod = await import("node:fs");
+const liveSrc = fsMod.readFileSync("src/worker/live.ts", "utf8");
+const deskSrc = fsMod.readFileSync("src/worker/desk.ts", "utf8");
 t(
-  "the hubs pass events on to Desk; Desk never polls",
-  /\.hear\(event\)/.test(fsMod.readFileSync("src/worker/live.ts", "utf8")) && !/setInterval|setAlarm|setTimeout/.test(fsMod.readFileSync("src/worker/desk.ts", "utf8")),
+  "the hub filters before it passes an event to Desk; Desk never polls",
+  liveSrc.indexOf("deskWakes(event)") > 0 && liveSrc.indexOf("deskWakes(event)") < liveSrc.indexOf(".hear(event)") && !/setInterval|setAlarm|setTimeout/.test(deskSrc),
+);
+t(
+  "a request is submitted once, by its item, and its item read only once the turn settles",
+  /operationId: OPERATION\(itemId\)/.test(deskSrc) && /\.wait\(OPERATION\(itemId\)\)\s*\.then\(\(\) => markDeskRead/.test(deskSrc),
 );
 
 /* --- the chat as the pane draws it --- */
