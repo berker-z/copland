@@ -33,7 +33,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { createRegistry, defineExtension, defineSignal, defineTool, Harness, section, type ConversationView, type TaskId } from "@earendil-works/pi-durable";
-import { bool, obj } from "@earendil-works/pi-schema";
+import { bool, obj, str } from "@earendil-works/pi-schema";
 import { PiHarness } from "agents/harness/pi";
 import { Lifecycle } from "agents/lifecycle";
 import { createAI } from "agents/models/pi-ai";
@@ -48,6 +48,7 @@ import {
   parseDeskDecision,
   parseDeskSay,
   PROPOSE_DEFINITION,
+  proposalReplyResult,
   readProposal,
   type DeskServerMessage,
   type Proposal,
@@ -100,13 +101,15 @@ const WATCH_MAX = 50;
 
 /** The person's answer to a proposal, delivered to its parked call under the call's id. */
 const DECISION = defineSignal({ name: "copland.desk-decision", version: 1, schema: obj({ approve: bool() }) });
+/** What the person typed while a proposal waited: their reply to it, which wakes the call instead of queuing behind it. */
+const REPLY = defineSignal({ name: "copland.desk-reply", version: 1, schema: obj({ text: str() }) });
 /** Where a parked proposal's Pi task id is kept, by call id, for the pane's decision to find. */
 const PROPOSAL_KEY = (callId: string) => `proposal:${callId}`;
 
 function prompt(owner: string, desk: string): string {
   const today = new Date().toISOString().slice(0, 10);
   return `You are Desk, @${owner}'s assistant inside Copland, a task tracker with boards of cards (tasks, keys like CPL-12) that people and their AI agents work on. You act as @${desk}, with @${owner}'s boards at most at their role.
-You read boards and tasks, comment, move and assign cards, and message @${owner}'s agents, when @${owner} asks. You never run code or do the work yourself: coding and planning go to one of their agents, by assigning the card or messaging the agent. You cannot create cards yourself: propose them with propose_cards, and @${owner} approves or rejects.
+You read boards and tasks, comment, move and assign cards, and message @${owner}'s agents, when @${owner} asks. You never run code or do the work yourself: coding and planning go to one of their agents, by assigning the card or messaging the agent. You cannot create cards yourself: propose them with propose_cards: @${owner} approves them, or replies with changes and you propose again.
 Check names with the tools rather than guessing a board, stage or person. Keep answers short, in plain text without markdown: @${owner} is often on a phone. Say what you did, with the task keys. Today is ${today}.`;
 }
 
@@ -167,15 +170,17 @@ export class Desk extends DurableObject<Env> {
              * First run: check the board (and parent) exist for Desk, then park
              * on the person's decision, keyed by the call. The pane shows the
              * proposal from the call's arguments in the transcript. Woken by
-             * the decision (webSocketMessage "decide"), it runs again: a
-             * rejection says so, an approval creates the cards one by one
-             * through create_task, as Desk.
+             * the decision (webSocketMessage "decide") or by a reply (a "say"
+             * while it waits), it runs again: an approval creates the cards
+             * one by one through create_task, as Desk; a reply goes back to
+             * the model in the person's words, to propose again or not.
              */
             execute: async (args, api, context) => {
               const proposal = readProposal(args as Record<string, unknown>);
               const text = (t: string, isError = false) => ({ output: [{ type: "text" as const, text: t }], isError });
               const decided = api.wake ? await api.readSignal(DECISION, api.callId, context) : undefined;
-              if (!decided) {
+              const replied = api.wake && !decided ? await api.readSignal(REPLY, api.callId, context) : undefined;
+              if (!decided && !replied) {
                 const board = await this.call("get_board", { board: proposal.board });
                 if (board.isError) return text(`Not proposed: ${board.text}`, true);
                 if (proposal.parent) {
@@ -183,10 +188,11 @@ export class Desk extends DurableObject<Env> {
                   if (parent.isError) return text(`Not proposed: ${parent.text}`, true);
                 }
                 await this.ctx.storage.put(PROPOSAL_KEY(api.callId), api.taskId);
-                return { kind: "sleep", signals: [DECISION.key(api.callId)] };
+                return { kind: "sleep", signals: [DECISION.key(api.callId), REPLY.key(api.callId)] };
               }
               await this.ctx.storage.delete(PROPOSAL_KEY(api.callId));
-              if (decided.kind !== "value" || !decided.value.approve) return text(
+              if (replied) return text(replied.kind === "value" ? proposalReplyResult(replied.value.text) : "The proposal expired; no cards were made.");
+              if (decided?.kind !== "value" || !decided.value.approve) return text(
                   "Rejected by your owner: they don't want these cards, and none were made. Nothing went wrong. Don't propose again unless they ask; say so briefly, and ask what they'd change if it isn't clear.",
                 );
               return text(await this.createCards(proposal));
@@ -385,7 +391,11 @@ export class Desk extends DurableObject<Env> {
       const message = JSON.parse(raw) as { type?: unknown; text?: unknown; callId?: unknown; approve?: unknown };
       if (message.type === "say") {
         const text = parseDeskSay(message);
-        await this.harness.submit(text);
+        /* A proposal waiting holds the run, so what is said then is the reply to it; otherwise it would queue behind a call waiting on the person. */
+        const waiting = await this.ctx.storage.list<TaskId>({ prefix: PROPOSAL_KEY("") });
+        const [key, taskId] = [...waiting].at(-1) ?? [];
+        const replied = key && taskId !== undefined ? await this.harness.signal(taskId, REPLY, key.slice(PROPOSAL_KEY("").length), { text }) : undefined;
+        if (replied !== "delivered") await this.harness.submit(text);
       } else if (message.type === "stop") {
         await this.harness.abort();
       } else if (message.type === "clear") {

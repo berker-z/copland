@@ -239,7 +239,7 @@ t("a run in flight shows as busy, with its stream and running tools", drawn.live
 const unanswered = deskLines({ entries: [], docs: { "pi.live": { runFailure: { reason: "turn_limit" } } } });
 t("a run that ended unanswered says why", !unanswered.live.busy && /too many steps/.test(unanswered.live.failure ?? ""));
 t("no view yet is an empty chat", deskLines(null).lines.length === 0);
-const { plainText, parseDeskDecision, PROPOSE_DEFINITION, PROPOSE_TOOL } = await import("../src/domain/desk.ts");
+const { plainText, parseDeskDecision, PROPOSE_DEFINITION, PROPOSE_TOOL, proposalReplyResult } = await import("../src/domain/desk.ts");
 
 /* --- proposals (COPL-255) --- */
 const proposing = (result?: { text: string; isError: boolean }) => ({
@@ -278,6 +278,17 @@ const settled = (text: string, isError = false) => deskLines(proposing({ text, i
 const approved = settled("Approved: created 2 of 2.\nNEW-2 Write copy\nNEW-3 Ship");
 t("its result settles the card in place, with no action line", approved.length === 1 && approved[0].kind === "proposal" && approved[0].state === "approved" && /NEW-3/.test(approved[0].result ?? ""));
 t("a rejection and a failure read as such", (settled("Rejected: no cards")[0] as { state: string }).state === "rejected" && (settled("Not proposed: No such board", true)[0] as { state: string }).state === "failed");
+const replied = deskLines(proposing({ text: proposalReplyResult("drop the second\nand make it a story"), isError: false })).lines;
+t(
+  "a reply to a waiting proposal settles it as replied and shows the person's words as theirs, after the card",
+  replied.map((l) => l.kind).join(",") === "you,desk,proposal,you" &&
+    (replied[2] as { state: string }).state === "replied" &&
+    (replied[3] as { text: string }).text === "drop the second\nand make it a story",
+);
+t(
+  "an approval that happens to quote the reply mark is still an approval",
+  (settled(`Approved: created 1 of 1.\nNEW-2 Their reply:\nx`)[0] as { state: string }).state === "approved",
+);
 t(
   "a decision needs a call and a yes or no",
   parseDeskDecision({ callId: "p1", approve: false }).approve === false && (await throws(() => parseDeskDecision({ callId: "p1", approve: "yes" }))) && (await throws(() => parseDeskDecision({ approve: true }))),
@@ -297,8 +308,12 @@ t(
 );
 const deskSource = (await import("node:fs")).readFileSync("src/worker/desk.ts", "utf8");
 t(
-  "only the pane's decide message signals a proposal, and approving goes through create_task",
-  (deskSource.match(/harness\.signal\(/g) ?? []).length === 1 && /type === "decide"/.test(deskSource) && /this\.call\("create_task"/.test(deskSource),
+  "only the pane's messages signal a proposal: approval from decide, a reply from say; approving goes through create_task",
+  (deskSource.match(/harness\.signal\(/g) ?? []).length === 2 &&
+    (deskSource.match(/harness\.signal\(taskId, DECISION,/g) ?? []).length === 1 &&
+    (deskSource.match(/harness\.signal\(taskId, REPLY,/g) ?? []).length === 1 &&
+    /type === "decide"/.test(deskSource) &&
+    /this\.call\("create_task"/.test(deskSource),
 );
 t(
   "the model's markdown and its odd hyphen come out plain, so keys stay keys",

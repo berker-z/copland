@@ -34,15 +34,16 @@ export const DESK_MESSAGE_MAX = 2000;
 /**
  * Desk's one tool of its own (COPL-255): new cards are where plans get
  * vetted, so Desk never creates one. It proposes them, the call waits, and
- * the person's Approve in the pane creates them all; Reject tells the model
- * no. worker/desk.ts runs it.
+ * the person's Approve in the pane creates them all. Anything they type
+ * while it waits goes back to the model as their reply to it (changes, or
+ * no), and the model proposes again or lets it go. worker/desk.ts runs it.
  */
 export const PROPOSE_TOOL = "propose_cards";
 export const PROPOSAL_MAX_CARDS = 10;
 
 export const PROPOSE_DEFINITION = {
   name: PROPOSE_TOOL,
-  description: `Propose new cards for @owner to approve; the only way you can get cards created. Name one board, optionally a parent task on it, and up to ${PROPOSAL_MAX_CARDS} cards with a title and a short brief each. The call waits until @owner taps Approve or Reject in the chat, then says which, with the keys of the cards made. Don't repeat the proposal in your answer: the chat shows it.`,
+  description: `Propose new cards for @owner to approve; the only way you can get cards created. Name one board, optionally a parent task on it, and up to ${PROPOSAL_MAX_CARDS} cards with a title and a short brief each. The call waits until @owner taps Approve, which creates them and gives you their keys, or replies with changes or a no, which you then get in their words. Don't repeat the proposal in your answer: the chat shows it.`,
   inputSchema: {
     type: "object",
     properties: {
@@ -91,9 +92,32 @@ export function readProposal(args: Record<string, unknown>): Proposal {
 }
 
 /** How a proposal's call ended, from the first word of its result (worker/desk.ts writes them). */
-export type ProposalState = "pending" | "approved" | "rejected" | "failed";
+export type ProposalState = "pending" | "approved" | "rejected" | "replied" | "failed";
 export const proposalState = (result: string | null, isError: boolean): ProposalState =>
-  result === null ? "pending" : isError ? "failed" : result.startsWith("Rejected") ? "rejected" : "approved";
+  result === null
+    ? "pending"
+    : isError
+      ? "failed"
+      : result.startsWith("Rejected")
+        ? "rejected"
+        : result.startsWith(REPLIED)
+          ? "replied"
+          : "approved";
+
+/**
+ * A reply to a waiting proposal, as worker/desk.ts hands it to the model:
+ * what to do with it, then the person's words after REPLY_MARK, which the
+ * pane shows as what they said.
+ */
+export const REPLIED = "Not approved yet";
+export const REPLY_MARK = "\nTheir reply:\n";
+export const proposalReplyResult = (reply: string): string =>
+  `${REPLIED}: your owner answered the proposal by writing to you instead, and no cards were made. If they want changes, call propose_cards again with the whole revised proposal; it replaces this one. If they don't want the cards, say so in a few words and don't propose again. If it isn't about the proposal, answer it.${REPLY_MARK}${reply}`;
+export const proposalReply = (result: string | null): string | null => {
+  if (!result?.startsWith(REPLIED)) return null;
+  const at = result.indexOf(REPLY_MARK);
+  return at < 0 ? null : result.slice(at + REPLY_MARK.length);
+};
 
 /** What the pane sends. A decision answers a proposal, by its tool call's id. */
 export type DeskClientMessage =
@@ -348,6 +372,9 @@ export function deskLines(view: PiView | null): { lines: DeskLine[]; live: DeskL
         if (held?.kind === "proposal") {
           const result = textOf(message.content);
           lines[index!] = { ...held, state: proposalState(result, !!message.isError), result: result.slice(0, 400) };
+          /* A reply to it is something the person said: it shows as theirs, after the card. */
+          const reply = proposalReply(result);
+          if (reply) lines.push({ kind: "you", id, text: reply, at: message.timestamp });
           continue;
         }
         const call = message.toolCallId ? calls.get(message.toolCallId) : undefined;

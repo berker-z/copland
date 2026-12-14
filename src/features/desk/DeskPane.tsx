@@ -10,9 +10,11 @@
    either are links to the task on its board.
 
    New cards come as a proposal (COPL-255): a bordered block with the board,
-   the parent and each card, and approve/reject buttons while Desk's call
-   waits on them. Approve creates them all; afterwards the block says how it
-   ended, with the new keys.
+   the parent and each card, and an approve button while Desk's call waits
+   on it. Approve creates them all. Anything typed meanwhile is the reply to
+   it ("drop the second", "no"): Desk gets it in your words and proposes
+   again or lets it go. Afterwards the block says how it ended, with the
+   new keys.
 
    News (COPL-256), what moved on its own on work Desk touched (a reply, a
    comment, a move, a run ending), is a `text-xs` line with a left rule,
@@ -20,7 +22,8 @@
 
    The box at the bottom grows to four lines; enter sends, shift+enter
    breaks the line. While Desk is busy the button is "stop". What you send
-   then waits its turn: Pi answers it after the current run. "New chat"
+   then waits its turn: Pi answers it after the current run, unless a
+   proposal is waiting, when it is the reply to that. "New chat"
    starts a fresh context (Pi's reset), which keeps each message cheap.
 
    It is sized for a phone first: the pane has its own height (70% of the
@@ -58,8 +61,9 @@ type ProposalLine = Extract<DeskLine, { kind: "proposal" }>;
 
 /**
  * New cards Desk proposes: where, and each title with its brief. While the
- * call waits, Approve creates them all and Reject says no; afterwards the
- * buttons give way to how it ended, with the keys of what was made.
+ * call waits, Approve creates them all, and what you type goes to Desk as
+ * your reply to it; afterwards the button gives way to how it ended, with
+ * the keys of what was made.
  */
 function ProposalCard({ line, decide }: { line: ProposalLine; decide: (approve: boolean) => boolean }) {
   const [sent, setSent] = useState(false);
@@ -81,25 +85,19 @@ function ProposalCard({ line, decide }: { line: ProposalLine; decide: (approve: 
       </ol>
       <div className="px-2.5 py-2 border-t border-divider">
         {state === "pending" ? (
-          <div className="flex gap-2">
+          <div className="space-y-1.5">
             <button
               onClick={() => decide(true) && setSent(true)}
               disabled={sent}
-              className="flex-1 px-3 py-1.5 pointer-coarse:py-2.5 border border-green text-green hover:bg-green/10 transition-colors disabled:opacity-50"
+              className="w-full px-3 py-1.5 pointer-coarse:py-2.5 border border-green text-green hover:bg-green/10 transition-colors disabled:opacity-50"
             >
               {sent ? "…" : `approve${count > 1 ? ` all ${count}` : ""}`}
             </button>
-            <button
-              onClick={() => decide(false) && setSent(true)}
-              disabled={sent}
-              className="px-3 py-1.5 pointer-coarse:py-2.5 border border-faint text-ink hover:border-red hover:text-red transition-colors disabled:opacity-50"
-            >
-              reject
-            </button>
+            <p className="text-xs text-faint">or reply below to change it, or say no</p>
           </div>
         ) : (
           <p className={`text-xs whitespace-pre-wrap break-words ${state === "approved" ? "text-green" : state === "failed" ? "text-red" : "text-muted"}`}>
-            {state === "rejected" ? "rejected" : linked(line.result ?? state)}
+            {state === "rejected" ? "rejected" : state === "replied" ? "you replied; nothing made" : linked(line.result ?? state)}
           </p>
         )}
       </div>
@@ -259,7 +257,7 @@ export function DeskPane() {
                 }
               }}
               maxLength={DESK_MESSAGE_MAX}
-              placeholder="ask desk"
+              placeholder={waiting ? "reply to the proposal" : "ask desk"}
               aria-label="Message Desk"
             />
             {live.busy && !text.trim() ? (

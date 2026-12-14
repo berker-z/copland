@@ -29,7 +29,7 @@ removable: its agent and its tables come out with one migration, and the
 - [ ] Approved cards say "created by @owner/desk"; that the owner approved
       them is only in the chat. A crash halfway through creating them
       leaves the ones made so far, and the call is not retried.
-- [ ] No editing a proposal before approving; reject and ask again.
+- [ ] A proposal changes only by replying to Desk; no editing a card by hand before approving.
 - [x] News in the chat (COPL-256): replies, mentions, and on tasks Desk
       touched, others' moves, edits, comments and finished runs, passed on
       by the Desk agent's hub. Tried on `vite` dev with a test agent:
