@@ -37,6 +37,8 @@ const { getWired } = await import("../src/worker/routes/wired.ts");
 const { getMyWork, getReady } = await import("../src/worker/routes/work.ts");
 const { getRecipients } = await import("../src/worker/routes/messages.ts");
 const { getTokens } = await import("../src/worker/routes/tokens.ts");
+const { housekeep } = await import("../src/worker/housekeeping.ts");
+const { releaseClaimsStatement } = await import("../src/worker/repo/runs.ts");
 
 /** How far a flat route's two seeds may differ: rows, or a share of the smaller. */
 const MARGIN = { rows: 2, share: 0.05 };
@@ -462,6 +464,29 @@ async function openedFromInbox(env: Env, { live }: Seeded): Promise<Response> {
   return new Response("{}");
 }
 
+/** The claims sweep that ends every task write (COPL-261): what the write pays on top of itself. */
+async function claimsReleased(env: Env): Promise<Response> {
+  await releaseClaimsStatement(env.DB, "big").run();
+  return new Response("{}");
+}
+
+/**
+ * One cron tick's housekeeping with nothing left to delete (COPL-261): the
+ * steady state, `minute` past the hour, UTC. A full tick first drains what
+ * the seed has to delete, uncounted. Last in ROUTES, since it deletes.
+ */
+function housekeepingTick(minute: number) {
+  return async (env: Env, _seeded: Seeded, skip: () => void): Promise<Response> => {
+    const at = new Date();
+    at.setUTCMinutes(0, 0, 0);
+    while ((await housekeep(env.DB, at)).some((n) => n > 0));
+    skip();
+    at.setUTCMinutes(minute);
+    await housekeep(env.DB, at);
+    return new Response("{}");
+  };
+}
+
 /** What each route is asked, and by whom: the browser's person, the daemon's agent for ready. */
 const ROUTES: Record<string, (env: Env, seeded: Seeded, skip: () => void) => Promise<Response>> = {
   "GET /api/boards": (env) => getBoards(env, sam),
@@ -483,6 +508,9 @@ const ROUTES: Record<string, (env: Env, seeded: Seeded, skip: () => void) => Pro
   "GET /api/boards/:id/changes": changesSince,
   "live: a reconnect": reconnect,
   "box: one task edit, heard": boxEditHeard,
+  "write: stale claims released": claimsReleased,
+  "cron: housekeeping, a 5-minute tick": housekeepingTick(5),
+  "cron: housekeeping, the hourly tick": housekeepingTick(0),
 };
 
 /** Nobody is connected: the Durable Object that would say so isn't here. */

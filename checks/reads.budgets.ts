@@ -14,7 +14,9 @@
    reads when it hears a task edit (COPL-151), a changed-files report
    (COPL-207), a burst of edits, or its socket coming back (COPL-209), which
    since COPL-210 asks what changed instead of reading the board whole, and
-   the box's when it hears a task edit (COPL-211).
+   the box's when it hears a task edit (COPL-211). Two more costs nobody
+   asks for (COPL-261): the claims sweep every task write ends with, and a
+   cron tick's housekeeping.
    ========================================================================== */
 
 export interface Budget {
@@ -85,4 +87,15 @@ export const BUDGETS: Record<string, Budget> = {
      (COPL-211): GET /api/wired?tasks= for the tasks the event names, which
      it sorts onto its last whole read. Until then, GET /api/wired, 141 rows. */
   "box: one task edit, heard": { rows: 17, flat: true },
+  /* The claims sweep at the end of every task write (COPL-261): it starts
+     from the claims, one a running task. 1240 rows (2440 on the doubled
+     seed) when it started from every task on the board, twice. */
+  "write: stale claims released": { rows: 5, flat: true },
+  /* A cron tick with nothing to delete (COPL-261): sessions and OAuth codes
+     only. 520 (1000 doubled) when every tick also ran the keep-window
+     deletes, which read every task_files row against its task. */
+  "cron: housekeeping, a 5-minute tick": { rows: 4, flat: true },
+  /* The first tick of each hour adds runs, tokens and task_files. Not flat:
+     the files pass reads the files closed tasks keep for FILES_KEEP_MS. */
+  "cron: housekeeping, the hourly tick": { rows: 1000, flat: false },
 };

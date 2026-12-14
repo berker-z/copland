@@ -10,7 +10,7 @@
 
 import { readdirSync, readFileSync } from "node:fs";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
-import { FILES_KEEP_MS, housekeep, housekeepingStatements, RUN_KEEP_MS, TOKEN_KEEP_MS } from "../src/worker/housekeeping.ts";
+import { FILES_KEEP_MS, housekeep, housekeepingStatements, hourlyTick, RUN_KEEP_MS, TOKEN_KEEP_MS } from "../src/worker/housekeeping.ts";
 
 const cases: Array<[string, boolean]> = [];
 const t = (name: string, pass: boolean) => cases.push([name, pass]);
@@ -115,6 +115,17 @@ files("k-open", "r-outside");
 run(`INSERT INTO task_claims (task_id, run_id, user_id, claimed_until) VALUES ('k-claimed', 'r-outside', 'u1', ?)`, outside(RUN_KEEP_MS));
 run(`INSERT INTO events (id, board_id, task_id, actor_id, kind, run_id) VALUES ('e1', 'b1', 'k-open', 'u1', 'task.claimed', 'r-outside')`);
 
+/* COPL-261: a tick that isn't the hour's first deletes only sessions and
+   OAuth codes, and leaves runs, tokens and files for the hourly one. */
+const quarter = new Date(NOW.getTime() + 15 * MIN);
+const between = await housekeep(d1(db), quarter);
+t("a mid-hour tick deletes sessions and codes only", JSON.stringify(between) === JSON.stringify([1, 1, 0, 0, 0]));
+t(
+  "and leaves the runs, tokens and files that are due",
+  has("runs", "id", "r-outside") && has("api_tokens", "id", "t-revoked-outside") && has("task_files", "task_id", "k-closed-outside"),
+);
+t("the hour's first tick is the one that runs them", hourlyTick(NOW) && hourlyTick(new Date(NOW.getTime() + 4 * MIN)) && !hourlyTick(quarter));
+
 const counts = await housekeep(d1(db), NOW);
 
 t("an unexpired session stays", has("sessions", "token_hash", "s-live"));
@@ -146,7 +157,7 @@ t("a task closed just outside 7 days loses them", !has("task_files", "task_id", 
 t("a task deleted just inside 7 days keeps its files", has("task_files", "task_id", "k-deleted-inside"));
 t("a task deleted just outside 7 days loses them", !has("task_files", "task_id", "k-deleted-outside"));
 
-t("the tick reports what each rule deleted", JSON.stringify(counts) === JSON.stringify([1, 1, 2, 4, 2]));
+t("the hourly tick reports what each rule deleted", JSON.stringify(counts) === JSON.stringify([0, 0, 2, 4, 2]));
 t("a second tick finds nothing", (await housekeep(d1(db), NOW)).every((n) => n === 0));
 
 /* A tick deletes at most its batch per table; the rest go on the next one. */

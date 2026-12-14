@@ -173,17 +173,24 @@ export function correctSweptStatement(db: D1Database, runId: string, status: Run
  * deleted, it went to a blocked stage (it waits on a person now, and
  * whoever picks it up after the answer claims it again), or their principal
  * is no longer among its assignees. The last statement of every task write,
- * so whatever the write did, it holds.
+ * so whatever the write did, it holds. It starts from the claims, which are
+ * few (one per task a run is on right now), and looks up each one's task,
+ * stage and assignment by key: starting from the board's tasks read every
+ * task the board ever had, twice, on every write (COPL-261). CROSS JOIN
+ * keeps that order: SQLite never reorders one, and left to itself the
+ * planner walks the board's tasks by board_id first.
  */
 export function releaseClaimsStatement(db: D1Database, boardId: string): D1PreparedStatement {
   return db
     .prepare(
       `DELETE FROM task_claims
-        WHERE task_id IN (SELECT id FROM tasks WHERE board_id = ?1)
-          AND (task_id IN (SELECT t.id FROM tasks t LEFT JOIN stages s ON s.id = t.stage_id
-                            WHERE t.board_id = ?1
-                              AND (t.completed_at IS NOT NULL OR t.deleted_at IS NOT NULL OR s.category = 'blocked'))
-               OR NOT EXISTS (SELECT 1 FROM task_assignees a WHERE a.task_id = task_claims.task_id AND a.user_id = task_claims.user_id))`,
+        WHERE task_id IN (
+          SELECT c.task_id FROM task_claims c
+            CROSS JOIN tasks t ON t.id = c.task_id
+            LEFT JOIN stages s ON s.id = t.stage_id
+           WHERE t.board_id = ?1
+             AND (t.completed_at IS NOT NULL OR t.deleted_at IS NOT NULL OR s.category = 'blocked'
+                  OR NOT EXISTS (SELECT 1 FROM task_assignees a WHERE a.task_id = c.task_id AND a.user_id = c.user_id)))`,
     )
     .bind(boardId);
 }

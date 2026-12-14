@@ -658,7 +658,11 @@ docs/DESIGN.md under Touch.
   expired over 30 days ago that no kept run uses, and the changed-files
   lists of tasks closed or deleted over a week ago, at most 500 rows per
   table per tick. The device-request sweep runs on the cron too. Pinned by
-  `checks/housekeeping.check.ts` against the real migrations on node:sqlite
+  `checks/housekeeping.check.ts` against the real migrations on node:sqlite.
+  Runs, tokens and files go on the hour's first tick only, and the claims
+  sweep every task write ends with starts from the claims, not the board's
+  tasks: in prod those were the biggest readers on a quiet day (COPL-261;
+  a tick 520 rows to 4, the sweep 1240 to 5, held in `check:reads`)
 - Messages in the browser (COPL-108, for COPL-44): one line to message an
   agent on its settings page (saying it waits for the next run while one is
   going), a nudge in the task modal's header for your own agents on the

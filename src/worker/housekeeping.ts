@@ -23,7 +23,10 @@
    Device requests are tidied by their own sweep (routes/device.ts), which
    the cron calls too. Nothing here is anyone's to see, so nobody is
    notified. Each statement deletes at most BATCH rows, so one tick stays
-   cheap and a backlog drains over the next ones.
+   cheap and a backlog drains over the next ones. Sessions and OAuth codes
+   go on every tick; runs, tokens and files, whose windows are days long, on
+   the first tick of each hour only (COPL-261), since each pass reads every
+   row of its table whether or not anything is due.
 
    No value imports, so checks/housekeeping.check.ts runs it on node:sqlite.
    ========================================================================== */
@@ -79,8 +82,23 @@ export function housekeepingStatements(db: D1Database, now: Date, batch = HOUSEK
   ];
 }
 
-/** One tick's housekeeping: how many rows each statement deleted, in order. */
+/** How many of housekeepingStatements run on every tick: sessions and OAuth codes. */
+const EVERY_TICK = 2;
+
+/**
+ * Whether this tick also runs the keep-window deletes (runs, tokens, files):
+ * the first tick of each hour (COPL-261). Their windows are days long, so an
+ * hour's wait changes nothing, while each pass reads every task_files row
+ * against its task: every 5 minutes that was the biggest reader on a quiet day.
+ */
+export function hourlyTick(now: Date): boolean {
+  return now.getUTCMinutes() < 5;
+}
+
+/** One tick's housekeeping: how many rows each statement deleted, in order (0 for one this tick skips). */
 export async function housekeep(db: D1Database, now = new Date()): Promise<number[]> {
-  const results = await db.batch(housekeepingStatements(db, now));
-  return results.map((r) => r.meta.changes ?? 0);
+  const all = housekeepingStatements(db, now);
+  const statements = hourlyTick(now) ? all : all.slice(0, EVERY_TICK);
+  const results = await db.batch(statements);
+  return all.map((_, i) => results[i]?.meta.changes ?? 0);
 }
