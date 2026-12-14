@@ -1,6 +1,6 @@
 # The home-manager module the flake exports as `homeManagerModules.default`
 # (and `.copland`): `services.copland`, the daemon as a systemd user service
-# and, optionally, the tray (COPL-217). The option names are fixed: the CLI
+# and the tray beside it (COPL-217). The option names are fixed: the CLI
 # prints them when it finds itself in the Nix store (COPL-218).
 #
 # The daemon's unit is release/copland-daemon.service with this package's
@@ -9,12 +9,12 @@
 # package, so an upgrade or a garbage collection never leaves it on an old
 # store path, which is what `--install-service` gets wrong on Nix.
 #
-# Neither starts at login unless asked (COPL-223): `autostart` (a server, a
-# headless machine) and `tray.autostart`. A workstation starts the daemon by
-# hand, from the package's "Copland Daemon" launcher (`copland-daemon start`,
-# which starts the tray's unit too) or the box, and it stops when the tray goes
-# (COPL-225). The daemon watches for that itself, so the units don't depend on
-# each other.
+# The daemon always starts at login, and at boot with `loginctl enable-linger`;
+# the tray starts with the graphical session (COPL-282). Which machine does an
+# agent's work is its switch in Copland (COPL-262), which the tray and the box
+# show, so stopping the daemon is no longer how agents are turned off, and the
+# old `autostart` and `tray.autostart` options do nothing but warn. Quitting the
+# tray closes only the tray.
 { mkCopland }:
 {
   config,
@@ -58,23 +58,10 @@ in
     enable = lib.mkEnableOption "the Copland daemon, which runs your Copland agents on this machine, as a systemd user service";
 
     autostart = mkOption {
-      type = types.bool;
-      default = false;
-      example = true;
-      description = ''
-        Start the daemon at login (`WantedBy=default.target`). The way to run
-        it on every machine, workstations included: every box is off until
-        its owner turns it on in Copland, and a box that is off starts
-        nothing, so which machine works is chosen there (COPL-262). With
-        `loginctl enable-linger` it starts at boot and keeps running with
-        nobody logged in, and quitting the tray leaves it running. Off, the
-        unit is installed and started by hand: the
-        "Copland Daemon" launcher, `copland-daemon start` or `systemctl --user
-        start copland-daemon`, and the box. Then the daemon goes with the
-        tray: the tray's Quit Copland stops both, and so does the tray going
-        any other way (`systemctl --user stop copland-tray`, a crash it
-        doesn't restart from, logging out) once it has been gone 30 seconds.
-      '';
+      type = types.nullOr types.bool;
+      default = null;
+      visible = false;
+      description = "Deprecated (COPL-282): the daemon always starts at login. Setting it only warns.";
     };
 
     package = mkOption {
@@ -117,24 +104,34 @@ in
       '';
     };
 
-    tray.enable = lib.mkEnableOption "`copland-tray`, the daemon's agents in your bar's tray, as a systemd user service";
+    tray.enable = mkOption {
+      type = types.bool;
+      default = true;
+      example = false;
+      description = ''
+        `copland-tray`, the daemon's agents in your bar's tray and each one's
+        switch for this machine, as a systemd user service started with the
+        graphical session (`WantedBy=graphical-session.target`). A machine
+        without one never starts it, so a server can leave it on.
+      '';
+    };
 
     tray.autostart = mkOption {
-      type = types.bool;
-      default = false;
-      example = true;
-      description = ''
-        Start the tray with the graphical session
-        (`WantedBy=graphical-session.target`). Off, it starts with the daemon
-        from the launcher (`copland-daemon start`), or with `systemctl --user
-        start copland-tray`. Without `autostart`, the daemon stops when the
-        tray goes.
-      '';
+      type = types.nullOr types.bool;
+      default = null;
+      visible = false;
+      description = "Deprecated (COPL-282): the tray always starts with the graphical session. Setting it only warns.";
     };
   };
 
   config = lib.mkIf cfg.enable {
     home.packages = [ cfg.package ];
+
+    warnings =
+      lib.optional (cfg.autostart != null)
+        "services.copland.autostart is deprecated and does nothing: the daemon always starts at login (COPL-282). Turn an agent off on this machine with its switch (the tray, the box, or /wired in Copland)."
+      ++ lib.optional (cfg.tray.autostart != null)
+        "services.copland.tray.autostart is deprecated and does nothing: the tray always starts with the graphical session (COPL-282).";
 
     systemd.user.services.copland-daemon = {
       Unit = {
@@ -169,7 +166,7 @@ in
         # their runs as interrupted, so their tasks go back to todo.
         KillMode = "mixed";
       };
-      Install.WantedBy = lib.optionals cfg.autostart [ "default.target" ];
+      Install.WantedBy = [ "default.target" ];
     };
 
     systemd.user.services.copland-tray = lib.mkIf cfg.tray.enable {
@@ -187,7 +184,7 @@ in
         Restart = "on-failure";
         RestartSec = 10;
       };
-      Install.WantedBy = lib.optionals cfg.tray.autostart [ "graphical-session.target" ];
+      Install.WantedBy = [ "graphical-session.target" ];
     };
   };
 }

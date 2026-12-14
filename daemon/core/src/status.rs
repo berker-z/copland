@@ -22,10 +22,10 @@ pub struct Status {
     pub version: u32,
     /// Shutdown has begun.
     pub stopping: bool,
-    /// This daemon is the service and it starts at login (`--install-service --autostart`, the
-    /// home-manager module's `autostart`): a server's, meant to outlive the tray. False for a
-    /// workstation's, started by hand (COPL-224). Added after version 1 shipped, so an older
-    /// daemon's status has none.
+    /// This daemon is the service and it starts at login. Every installed one does since COPL-282,
+    /// so it is false only for a daemon started some other way (a terminal's). Nothing reads it
+    /// any more; it stays because fields are never removed. Added after version 1 shipped, so an
+    /// older daemon's status has none.
     #[serde(default)]
     pub autostart: bool,
     /// One per configured agent, in config order.

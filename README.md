@@ -86,7 +86,9 @@ A box gets its tokens through a device login, so nobody copies a token around (`
 
 ### Setting up a machine to run agents
 
-Every machine you might work on runs the daemon all the time, and none of them does anything until you switch it on for an agent on /wired. On NixOS with home-manager, the flake in `daemon/` does the install:
+Every machine you might work on runs the daemon all the time as a user service, started at login, and none of them does anything until you switch it on for an agent. That switch is the one on/off: it is under /wired, in the tray, and in the box (`t` on its agents screen). The tray starts with your desktop session; quitting it closes only the tray. The launcher has one entry, "Copland", which opens the box.
+
+On NixOS with home-manager, the flake in `daemon/` does the install:
 
 ```nix
 # flake.nix inputs: pin a commit of main, and move the pin to update
@@ -94,27 +96,24 @@ copland.url = "github:berker-z/copland/<commit>?dir=daemon";
 
 # home-manager, with inputs.copland.homeManagerModules.default imported
 services.copland = {
-  enable = true;
-  autostart = true;               # start at login (at boot with linger)
+  enable = true;                  # the daemon at login, the tray with the graphical session
   package = pkgs.copland;         # inputs.copland.lib.mkCopland in an overlay
   runtimes = with pkgs; [claude-code git gh];
-  tray.enable = true;             # workstations only; leave out on a server
-  tray.autostart = true;
 };
 ```
 
-On a server, also set `users.users.<you>.linger = true;` so the service starts at boot with nobody logged in. Don't run `--install-service` on a machine where the module declares the service.
+On a server, also set `users.users.<you>.linger = true;` so the service starts at boot with nobody logged in. The tray never starts there, since there is no graphical session. The old `autostart` and `tray.autostart` options do nothing now but warn. Don't run `--install-service` on a machine where the module declares the service.
 
 The config and its tokens never go in the Nix store. Until there is one, the service waits instead of starting. After the first switch, on the machine itself:
 
 1. The module, as above.
 2. `copland-daemon --setup`: it signs you in through the browser, writes `~/.config/copland/daemon.toml` and its tokens, checks the runtimes, git and GitHub, and fixes what it safely can. A login or a git name it asks you for.
 3. `systemctl --user restart copland-daemon`.
-4. Switch the machine on for its agents on /wired, where it shows up off.
+4. Switch the machine on for its agents, in the tray or on /wired, where it shows up off.
 
 Moving an agent to another machine is switching that one on: the old one asks any run it has going to push and hand off at its next clean point (it is stopped after 15 minutes), and the new one carries on from the pushed branch and the handoff. Work that wasn't pushed stays on the old machine.
 
-Without Nix, `copland-daemon --setup` and `copland-daemon --install-service --autostart` do the same (see [daemon/README.md](daemon/README.md)).
+Without Nix, the box's own setup, or `copland-daemon --setup` on a terminal, installs the service and the tray's autostart entry; `copland-daemon --install-service` does that part alone (see [daemon/README.md](daemon/README.md)).
 
 ## One instance, several people
 

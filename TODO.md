@@ -37,9 +37,29 @@ of it is in, the daemon runs as an always-on service on every machine.
 - [x] The rollout's docs (COPL-268): README, daemon/README.md and
       docs/DESIGN.md say boxes are off until turned on in Copland, so the
       daemon runs as an always-on service everywhere.
-- [ ] `services.copland` with `autostart = true` on nixos, laptop and wired,
-      in the dotfiles (berker-z's to make; the change is on COPL-268), and a
-      box release with COPL-265 and COPL-266 in it (berker-z's to tag).
+- [ ] `services.copland` on nixos, laptop and wired in the dotfiles, now
+      without `autostart` and `tray.autostart` (COPL-282 starts both by
+      itself, and those options only warn), and a box release with
+      COPL-265, COPL-266 and COPL-282 in it (berker-z's to make and tag).
+- [x] The daemon always runs as a service, the tray starts with the session,
+      and the box is the only launcher entry (COPL-282): installing the
+      service enables it at login (launchd: `RunAtLoad`) and writes the
+      tray's autostart entry; `--setup` no longer asks about either;
+      `--autostart` is accepted and does nothing; the module's daemon is
+      wanted by `default.target` and its tray, on by default, by
+      `graphical-session.target`, with `autostart` and `tray.autostart`
+      deprecated to a warning; `copland-daemon.desktop` and
+      `copland-tray.desktop` are gone from the package and the tarball. The
+      daemon no longer goes with its tray (COPL-225 undone), and Quit tray
+      closes only the tray. The tray and the box (`t` on its agents screen)
+      flip the agent's switch for this machine with the owner's write token
+      (`core/src/host_switch.rs`).
+- [ ] COPL-282 is tested as units and with `nix flake check`'s module
+      check. Not yet: a fresh login on a workstation with the daemon and
+      the tray up with no clicks, the tray's switch clicked in a real bar
+      and seen to flip the box under /wired and the reverse, `t` in the
+      box's window (no GPU in the run's sandbox), and CI's install flow
+      against a real systemd user manager.
 - [x] The switches on /wired, under the power lines (COPL-267): each
       agent's boxes, live or greyed with when they were last seen, their
       runtimes and an `[on ]`/`[off]` switch; one that would send a run home
@@ -241,25 +261,12 @@ docs/DESIGN.md under Touch.
       an installed one), the 0.4.x note on a config with no service, signing
       out stopping the service and setup starting it again, and any of it on
       macOS's launchd.
-- [ ] Opening the box from the tray and starting the tray at login
-      (COPL-201) are tested as units (the menu entry, starting a box
-      detached and saying when it exits at once, the autostart entries,
-      setup's question) and the release tarball was packed locally. Not
-      yet: clicking Open the box in a real bar's tray, the entry starting
-      the tray at a real login, and the box's tray at login switch in its
-      window (no GPU in the run's sandbox).
-- [ ] The tray stopping what it started (COPL-224) is tested as units (the
-      menu on a workstation, a server and with no daemon, the confirmation
-      submenu, the systemd and launchd stop commands, `autostart` read from
-      `systemctl show`, a tray holding the config's lock stopped by SIGTERM
-      while the daemon is left). Not yet: Stop Copland and Start Copland
-      clicked in a real bar's tray against a real systemd user manager, the
-      launcher's Stop ending a tray started at login, and macOS's launchd.
-- [ ] A workstation's daemon going with its tray (COPL-225) is tested as
-      units (the menu with Quit Copland as its one way out, the watch on the
-      tray's lock that waits out a restart, and a daemon hearing a real tray
-      lock go). Not yet: `systemctl --user stop copland-tray`, a tray crashing
-      for good and logging out, against a real systemd user manager.
+- [ ] Opening the box from the tray (COPL-201, now "Open Copland") is
+      tested as units (the menu entry, starting a box detached and saying
+      when it exits at once) and the release tarball was packed locally.
+      Not yet: clicking it in a real bar's tray. The tray's own Quit Copland
+      and the daemon going with its tray (COPL-224, COPL-225) are gone with
+      COPL-282.
 - [ ] What runs cost (COPL-71) was checked against the routes in
       `checks/usage.check.ts`, the parser against a real `claude -p
       --output-format json` result, and a fake runtime through the runner;
@@ -975,7 +982,9 @@ docs/DESIGN.md under Touch.
   `~/.local`, so the note and the refusal now `mkdir -p` it. Not tried:
   a booted systemd inside a container, or a graphical session (the tray's
   and the box's autostart entries).
-- Autostart is opt-in (COPL-223, for COPL-215): nothing starts at login
+- Autostart is opt-in (COPL-223, for COPL-215; replaced by COPL-282, where
+  the service always starts at login and the tray with the session, and
+  the `.desktop` launchers below are gone): nothing starts at login
   unless asked. `--install-service` installs and starts the service
   without enabling it (and disables an earlier enabled one);
   `--install-service --autostart` (`--enable`) enables it, and on macOS

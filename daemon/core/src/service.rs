@@ -6,10 +6,9 @@
 //! files in `release/` are what they render for a release's layout, and a test holds the two
 //! together.
 //!
-//! Starting at login is opt-in (COPL-223): `install` puts the service there and starts it now,
-//! and only with `autostart` does it also start at login (the unit enabled, the plist's
-//! `RunAtLoad`), which is for servers and headless machines. A workstation starts it by hand:
-//! `copland-daemon start`, the "Copland Daemon" launcher, or the box.
+//! The service always starts at login (COPL-282): `install` enables it (the plist's
+//! `RunAtLoad`) and starts it now, on a workstation and a server alike. Which machine does an
+//! agent's work is the per-machine switch in Copland (COPL-262), not whether a daemon runs.
 //!
 //! Under Nix (COPL-218) the service is the flake's home-manager module's: when the program is in
 //! the Nix store (`nix_managed`), `install` and `uninstall` write and remove nothing and say what
@@ -110,11 +109,9 @@ fn xml(s: &str) -> String {
 }
 
 /// The launchd agent running `program --headless [--config FILE]`, with its output appended to
-/// `log`. No PATH, as for the unit. With `at_login` it runs at login (`RunAtLoad`) and again after
-/// it fails (not after a clean stop); without, it is loaded at login and runs only when started
-/// (`launchctl kickstart`), and has no `KeepAlive`, since launchd's `SuccessfulExit` implies
-/// `RunAtLoad`.
-pub fn launchd_plist(program: &str, config: Option<&str>, log: &str, at_login: bool) -> String {
+/// `log`. No PATH, as for the unit. It runs at login (`RunAtLoad`) and again after it fails (not
+/// after a clean stop).
+pub fn launchd_plist(program: &str, config: Option<&str>, log: &str) -> String {
     let mut out = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
@@ -127,14 +124,10 @@ pub fn launchd_plist(program: &str, config: Option<&str>, log: &str, at_login: b
         out.push_str(&format!("\t\t<string>{}</string>\n", xml(&a)));
     }
     out.push_str("\t</array>\n");
-    if at_login {
-        out.push_str(
-            "\t<key>RunAtLoad</key>\n\t<true/>\n\
-             \t<key>KeepAlive</key>\n\t<dict>\n\t\t<key>SuccessfulExit</key>\n\t\t<false/>\n\t</dict>\n",
-        );
-    } else {
-        out.push_str("\t<key>RunAtLoad</key>\n\t<false/>\n");
-    }
+    out.push_str(
+        "\t<key>RunAtLoad</key>\n\t<true/>\n\
+         \t<key>KeepAlive</key>\n\t<dict>\n\t\t<key>SuccessfulExit</key>\n\t\t<false/>\n\t</dict>\n",
+    );
     out.push_str(&format!(
         "\t<key>ThrottleInterval</key>\n\t<integer>{RESTART_SEC}</integer>\n\
          \t<key>ProcessType</key>\n\t<string>Background</string>\n\
@@ -221,9 +214,13 @@ fn display(p: &Path) -> Result<String> {
 pub enum Note {
     /// A daemon already runs the config; the service retries until it stops.
     AlreadyRunning { config: String, holder: Holder },
-    /// systemd's lingering is off for the user, so the service stops at logout. Only said for a
-    /// service started at login: one started by hand is meant to stop with the session.
+    /// systemd's lingering is off for the user, so the service stops at logout. Only said where
+    /// that matters, on a machine without a display or over SSH (a server).
     NoLinger { user: String },
+    /// The tray starts with the graphical session from this autostart entry (COPL-282).
+    TrayAtLogin { file: PathBuf },
+    /// The tray won't start with the session, and why: not found, or somewhere it won't stay.
+    NoTray { why: String },
 }
 
 impl std::fmt::Display for Note {
@@ -239,6 +236,8 @@ impl std::fmt::Display for Note {
                 "Your user's services stop when you log out. On a server, keep them running with \
                  `sudo loginctl enable-linger {user}`."
             ),
+            Note::TrayAtLogin { file } => write!(f, "The tray starts with your desktop session ({}).", file.display()),
+            Note::NoTray { why } => write!(f, "The tray won't start with your desktop session: {why}."),
         }
     }
 }
@@ -296,10 +295,9 @@ pub fn nix_managed_here() -> bool {
 }
 
 /// The module's lines to add to a home-manager configuration, with the option names
-/// `nix/hm-module.nix` has: `configFile` only when the config isn't the default one, the tray's
-/// line when it is wanted, and `autostart` set on a server (`autostart`), or there as a comment
-/// that says when to set it, since a workstation starts the daemon by hand (COPL-223).
-pub fn module_lines(config: Option<&Path>, tray: bool, autostart: bool) -> Vec<String> {
+/// `nix/hm-module.nix` has: `configFile` only when the config isn't the default one. The daemon
+/// starts at login and the tray with the graphical session with no line of their own (COPL-282).
+pub fn module_lines(config: Option<&Path>) -> Vec<String> {
     let mut lines = vec![
         "services.copland.enable = true;".to_string(),
         "services.copland.runtimes = [ pkgs.claude-code pkgs.git pkgs.gh ];".to_string(),
@@ -313,18 +311,11 @@ pub fn module_lines(config: Option<&Path>, tray: bool, autostart: bool) -> Vec<S
             .replace("${", "\\${");
         lines.push(format!("services.copland.configFile = \"{c}\";"));
     }
-    if tray {
-        lines.push("services.copland.tray.enable = true;".to_string());
-    }
-    lines.push(match autostart {
-        true => "services.copland.autostart = true; # a server: start it at login (or boot, with linger)".to_string(),
-        false => "# services.copland.autostart = true; # on a server; here it starts from its launcher".to_string(),
-    });
     lines
 }
 
 /// All of it: the flake input, the import and `module_lines`, to paste.
-pub fn module_snippet(config: Option<&Path>, tray: bool, autostart: bool) -> String {
+pub fn module_snippet(config: Option<&Path>) -> String {
     let mut out = String::from(
         "# flake.nix\n\
          inputs.copland.url = \"github:berker-z/copland?dir=daemon\";\n\
@@ -332,7 +323,7 @@ pub fn module_snippet(config: Option<&Path>, tray: bool, autostart: bool) -> Str
          # your home-manager configuration\n\
          imports = [ inputs.copland.homeManagerModules.default ];\n",
     );
-    for l in module_lines(config, tray, autostart) {
+    for l in module_lines(config) {
         out.push_str(&l);
         out.push('\n');
     }
@@ -356,14 +347,6 @@ pub fn leftover_unit() -> Option<PathBuf> {
     }
 }
 
-/// Whether this session has a display, so the tray's line is worth suggesting.
-fn graphical_here() -> bool {
-    crate::autostart::graphical(
-        std::env::var("DISPLAY").ok().as_deref(),
-        std::env::var("WAYLAND_DISPLAY").ok().as_deref(),
-    )
-}
-
 /// Why `install` and `uninstall` did nothing: the daemon is Nix's, so home-manager runs its
 /// service. Says what to add instead, and what an earlier install left in the way.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -371,17 +354,13 @@ pub struct NixManaged {
     pub program: PathBuf,
     /// The config, for `configFile`, when it isn't the default one.
     pub config: Option<PathBuf>,
-    /// Whether to add the tray's line.
-    pub tray: bool,
-    /// Whether to set `autostart` rather than leave it as a comment.
-    pub autostart: bool,
     /// A unit an earlier `--install-service` wrote (`leftover`).
     pub leftover: Option<PathBuf>,
 }
 
 impl NixManaged {
     /// For `program` on `config` (the default one is left out), looking for a leftover unit.
-    pub fn here(program: &Path, config: Option<&Path>, tray: bool, autostart: bool) -> Self {
+    pub fn here(program: &Path, config: Option<&Path>) -> Self {
         let resolved = |c: &Path| fs::canonicalize(c).unwrap_or_else(|_| c.to_path_buf());
         /* Both resolved: on macOS the temp dir and the like are behind a link (/var, /private/var). */
         let default = resolved(&crate::config::default_config_path());
@@ -389,8 +368,6 @@ impl NixManaged {
         Self {
             program: program.to_path_buf(),
             config,
-            tray,
-            autostart,
             leftover: leftover_unit(),
         }
     }
@@ -420,7 +397,7 @@ impl NixManaged {
     /// The module to add, indented to print, then what an earlier install left in the way.
     pub fn add_module(&self) -> String {
         let mut out = format!("Add the flake's module to your configuration and switch ({MODULE_DOCS}):\n\n");
-        for l in module_snippet(self.config.as_deref(), self.tray, self.autostart).lines() {
+        for l in module_snippet(self.config.as_deref()).lines() {
             if !l.is_empty() {
                 out.push_str("  ");
                 out.push_str(l);
@@ -493,21 +470,19 @@ fn write_if_changed(file: &Path, text: &str, was: impl Fn(&str) -> Option<PathBu
     Ok(wrote)
 }
 
-/// What `install` did: wrote `file` (or found it as it would write it), then started `name`
-/// (`UNIT` or `LABEL`), set to start at login or not (`autostart`).
+/// What `install` did: wrote `file` (or found it as it would write it), set `name` (`UNIT` or
+/// `LABEL`) to start at login, and started it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Installed {
     pub file: PathBuf,
     pub wrote: Wrote,
     pub name: &'static str,
-    pub autostart: bool,
     pub log: Log,
     pub notes: Vec<Note>,
 }
 
-/// Write the platform's service running `program` on `config` and start it now. With
-/// `autostart` it also starts at login (systemd: enabled; launchd: `RunAtLoad`); without, it
-/// doesn't, and an earlier install's start at login is turned off (COPL-223).
+/// Write the platform's service running `program` on `config`, set it to start at login
+/// (systemd: enabled; launchd: `RunAtLoad`) and start it now (COPL-282).
 /// `copland-daemon --install-service` passes itself; another program passes `daemon_binary()`.
 /// Refused, writing nothing, when `program` is Nix's (`nix_managed`): its service is the
 /// home-manager module's then, and the error says how to add it (`NixManaged`). Refused too
@@ -518,10 +493,9 @@ pub struct Installed {
 /// replaces one that runs another program (`Wrote::Replaced`), a stale or missing one included;
 /// on macOS the agent is booted out and bootstrapped again either way, so the file loaded is
 /// the one on disk.
-pub fn install(config: &Path, program: &Path, autostart: bool) -> Result<Installed> {
+pub fn install(config: &Path, program: &Path) -> Result<Installed> {
     if nix_managed(program) {
-        let autostart = autostart || crate::autostart::headless_here();
-        return Err(NixManaged::here(program, Some(config), graphical_here(), autostart).into());
+        return Err(NixManaged::here(program, Some(config)).into());
     }
     crate::stable::check_here(program)?;
     if !config.exists() {
@@ -551,12 +525,12 @@ pub fn install(config: &Path, program: &Path, autostart: bool) -> Result<Install
         }
         let wrote = write_if_changed(
             &plist,
-            &launchd_plist(&program, Some(&config), &display(&log)?, autostart),
+            &launchd_plist(&program, Some(&config), &display(&log)?),
             plist_program,
         )?;
         let domain = format!("gui/{}", uid()?);
         /* Loaded already (installed before): out first, so the new file is the one that runs.
-        Bootstrapped, it is loaded at every login; kickstart starts it now, without RunAtLoad too. */
+        Bootstrapped, it runs at every login; kickstart starts it now. */
         let _ = run("launchctl", &["bootout", &format!("{domain}/{LABEL}")]);
         run("launchctl", &["bootstrap", &domain, &display(&plist)?])?;
         run("launchctl", &["kickstart", &format!("{domain}/{LABEL}")])?;
@@ -564,7 +538,6 @@ pub fn install(config: &Path, program: &Path, autostart: bool) -> Result<Install
             file: plist,
             wrote,
             name: LABEL,
-            autostart,
             log: Log::File(log),
             notes,
         })
@@ -572,11 +545,9 @@ pub fn install(config: &Path, program: &Path, autostart: bool) -> Result<Install
         let unit = unit_path();
         let wrote = write_if_changed(&unit, &systemd_unit(&program, Some(&config)), unit_program)?;
         /* restart, not start: a reinstall's new unit replaces the one running, and an unchanged
-        one starts the binary on disk, which an upgrade in place has replaced. Disabling a unit
-        that isn't enabled does nothing. */
-        let at_login = if autostart { "enable" } else { "disable" };
+        one starts the binary on disk, which an upgrade in place has replaced. */
         run("systemctl", &["--user", "daemon-reload"])
-            .and_then(|_| run("systemctl", &["--user", "--quiet", at_login, UNIT]))
+            .and_then(|_| run("systemctl", &["--user", "--quiet", "enable", UNIT]))
             .and_then(|_| run("systemctl", &["--user", "restart", UNIT]))
             .with_context(|| {
                 format!(
@@ -585,7 +556,8 @@ pub fn install(config: &Path, program: &Path, autostart: bool) -> Result<Install
                     wrote.says(&unit)
                 )
             })?;
-        if autostart {
+        /* Lingering matters where nobody logs in: with it a server's daemon starts at boot. */
+        if crate::autostart::headless_here() {
             let user = std::env::var("USER").unwrap_or_else(|_| "$USER".into());
             let linger = Command::new("loginctl")
                 .args(["show-user", &user, "--property=Linger", "--value"])
@@ -595,15 +567,44 @@ pub fn install(config: &Path, program: &Path, autostart: bool) -> Result<Install
                 notes.push(Note::NoLinger { user });
             }
         }
+        notes.extend(tray_at_login(Path::new(&config)));
         Ok(Installed {
             file: unit,
             wrote,
             name: UNIT,
-            autostart,
             log: Log::Journal,
             notes,
         })
     }
+}
+
+/// The tray's autostart entry for `config`, written beside the unit (COPL-282): the tray starts
+/// with the graphical session, wherever the desktop reads `~/.config/autostart`. Nothing when no
+/// `copland-tray` ships here (none is found on PATH or beside this binary); said when one is
+/// somewhere it won't stay, and the service is installed regardless.
+fn tray_at_login(config: &Path) -> Option<Note> {
+    use crate::autostart::{self, TRAY};
+    let exec = autostart::here(TRAY);
+    if !exec.program.contains('/') {
+        return None;
+    }
+    let Some(file) = autostart::file(TRAY) else {
+        return Some(Note::NoTray {
+            why: "neither $XDG_CONFIG_HOME nor $HOME is set".into(),
+        });
+    };
+    Some(
+        match autostart::set(
+            &file,
+            true,
+            &autostart::TRAY_ENTRY,
+            autostart::non_default(config),
+            &exec,
+        ) {
+            Ok(()) => Note::TrayAtLogin { file },
+            Err(e) => Note::NoTray { why: format!("{e:#}") },
+        },
+    )
 }
 
 /// What `uninstall` did.
@@ -623,7 +624,7 @@ pub fn uninstall() -> Result<Uninstalled> {
     if let Ok(exe) = std::env::current_exe()
         && nix_managed(&exe)
     {
-        return Ok(Uninstalled::Nix(NixManaged::here(&exe, None, false, false)));
+        return Ok(Uninstalled::Nix(NixManaged::here(&exe, None)));
     }
     if cfg!(target_os = "macos") {
         let plist = plist_path();
@@ -643,6 +644,10 @@ pub fn uninstall() -> Result<Uninstalled> {
         }
         run("systemctl", &["--user", "disable", "--now", UNIT])?;
         fs::remove_file(&unit).with_context(|| format!("removing {}", unit.display()))?;
+        if let Some(entry) = crate::autostart::file(crate::autostart::TRAY) {
+            let here = crate::autostart::here(crate::autostart::TRAY);
+            let _ = crate::autostart::set(&entry, false, &crate::autostart::TRAY_ENTRY, None, &here);
+        }
         run("systemctl", &["--user", "daemon-reload"])?;
         Ok(Uninstalled::Removed { name: UNIT, file: unit })
     }
@@ -795,8 +800,7 @@ pub fn describe(service: Option<&Service>, nix_here: bool) -> String {
                  (services.copland.enable = true; {MODULE_DOCS}) and switch."
             )
         } else {
-            "service: none (`copland-daemon --install-service` installs one, with --autostart to start it at login)."
-                .into()
+            "service: none (`copland-daemon --install-service` installs one, started at login).".into()
         };
     };
     let mut says = vec![if s.nix { "managed by Nix" } else { "installed" }.to_string()];
@@ -804,7 +808,7 @@ pub fn describe(service: Option<&Service>, nix_here: bool) -> String {
         if s.enabled {
             "starts at login"
         } else {
-            "started by hand"
+            "not started at login: run --install-service again"
         }
         .into(),
     );
@@ -936,8 +940,8 @@ pub fn restart() -> Result<()> {
 }
 
 /// `launchctl kickstart` the agent (`-k` with `again`: stopped first when it runs), loading it
-/// first when it isn't (booted out by `stop`): bootstrapped without `RunAtLoad`, it doesn't
-/// start by itself.
+/// first when it isn't (booted out by `stop`). An agent installed before COPL-282 has no
+/// `RunAtLoad`, and doesn't start by itself when bootstrapped.
 fn kickstart(again: bool) -> Result<()> {
     let domain = format!("gui/{}", uid()?);
     let target = format!("{domain}/{LABEL}");
@@ -955,9 +959,10 @@ fn kickstart(again: bool) -> Result<()> {
 /// The tray's systemd user unit, the home-manager module's (`services.copland.tray.enable`).
 pub const TRAY_UNIT: &str = "copland-tray.service";
 
-/// Start (`on`) or stop the tray's unit along with the daemon, when systemd has one (the
-/// module's). Says whether there was. Linux only; nothing without a user manager.
-pub fn tray(on: bool) -> Result<bool> {
+/// Start the tray's unit along with the daemon, when systemd has one (the module's) and it isn't
+/// running: it starts with the graphical session, so this is for one quit since. Says whether
+/// there was one. Linux only; nothing without a user manager.
+pub fn start_tray() -> Result<bool> {
     let loaded = !cfg!(target_os = "macos")
         && Command::new("systemctl")
             .args(["--user", "show", TRAY_UNIT, "--property=LoadState", "--value"])
@@ -966,13 +971,13 @@ pub fn tray(on: bool) -> Result<bool> {
     if !loaded {
         return Ok(false);
     }
-    run("systemctl", &["--user", if on { "start" } else { "stop" }, TRAY_UNIT])?;
+    run("systemctl", &["--user", "start", TRAY_UNIT])?;
     Ok(true)
 }
 
 /// Stop the installed service without removing it (`systemctl --user stop`, `launchctl
-/// bootout`): it starts again with `start`, and at the next login when it starts at login.
-/// Nothing to do without one.
+/// bootout`): it starts again with `start`, and at the next login. Nothing to do without one.
+/// Not how agents are turned off: that is the machine's switch in Copland (COPL-282).
 pub fn stop() -> Result<()> {
     if installed().is_none() {
         return Ok(());
@@ -1038,26 +1043,6 @@ pub fn stop_daemon(config: &Path) -> Result<bool> {
     let config = fs::canonicalize(config).unwrap_or_else(|_| config.to_path_buf());
     let holder = stop_holder("daemon", &config, || lock::running(&config, &runtime_dir), STOP_TIMEOUT)?;
     Ok(holder || was)
-}
-
-/// How long `stop_tray` waits for a tray it sent SIGTERM to.
-pub const TRAY_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// Stop the tray showing `config` (COPL-224), as `copland-daemon stop` does after the daemon:
-/// its systemd unit when there is one (`tray`), and any other tray holding the config's tray
-/// lock (one started at login by its autostart entry, or by hand) with SIGTERM. Says whether
-/// there was one.
-pub fn stop_tray(config: &Path) -> Result<bool> {
-    let unit = tray(false).unwrap_or(false);
-    let runtime_dir = default_runtime_dir();
-    let config = fs::canonicalize(config).unwrap_or_else(|_| config.to_path_buf());
-    let holder = stop_holder(
-        "tray",
-        &config,
-        || lock::tray_running(&config, &runtime_dir),
-        TRAY_TIMEOUT,
-    )?;
-    Ok(unit || holder)
 }
 
 fn running_now(config: &Path) -> Result<bool> {
@@ -1325,7 +1310,6 @@ mod tests {
             "/Applications/Copland.app/Contents/MacOS/copland-daemon",
             Some("/Users/me/a&b/daemon.toml"),
             "/Users/me/Library/Logs/copland-daemon.log",
-            true,
         );
         assert!(plist.contains(&format!("<string>{LABEL}</string>")));
         assert!(plist.contains(
@@ -1341,12 +1325,7 @@ mod tests {
         );
         assert!(!plist.contains("EnvironmentVariables"));
         assert!(plist_at_login(&plist));
-        /* By hand: no RunAtLoad, and no KeepAlive, whose SuccessfulExit would imply it. */
-        let by_hand = launchd_plist("/a/copland-daemon", None, "/l.log", false);
-        assert!(by_hand.contains("<key>RunAtLoad</key>\n\t<false/>"));
-        assert!(!by_hand.contains("KeepAlive"));
-        assert!(!plist_at_login(&by_hand));
-        assert!(by_hand.contains("<key>ThrottleInterval</key>"));
+        assert!(plist.contains("<key>ThrottleInterval</key>"));
     }
 
     /// The release's files are these renderings: the tarball's unit for its ~/.local layout (the
@@ -1360,10 +1339,10 @@ mod tests {
         );
         assert_eq!(
             release(&format!("{LABEL}.plist")),
-            launchd_plist("@DAEMON@", None, "@LOG@", false)
+            launchd_plist("@DAEMON@", None, "@LOG@")
         );
-        /* Shipped as a workstation's: loaded at login, started by hand (COPL-223). */
-        assert!(!plist_at_login(&release(&format!("{LABEL}.plist"))));
+        /* Started at login, a workstation's too (COPL-282). */
+        assert!(plist_at_login(&release(&format!("{LABEL}.plist"))));
     }
 
     fn scratch(name: &str) -> PathBuf {
@@ -1478,12 +1457,9 @@ mod tests {
         let err = install(
             Path::new("/nonexistent/daemon.toml"),
             Path::new("/nix/store/abc-copland/bin/copland-daemon"),
-            true,
         )
         .unwrap_err();
         let nix = err.downcast_ref::<NixManaged>().expect("refused as Nix's");
-        /* --autostart asked for it, so the module sets it. */
-        assert!(nix.autostart);
         assert_eq!(nix.program, Path::new("/nix/store/abc-copland/bin/copland-daemon"));
         assert_eq!(nix.config.as_deref(), Some(Path::new("/nonexistent/daemon.toml")));
         let says = err.to_string();
@@ -1499,48 +1475,36 @@ mod tests {
             "  imports = [ inputs.copland.homeManagerModules.default ];\n",
             "  services.copland.enable = true;\n",
             "  services.copland.configFile = \"/nonexistent/daemon.toml\";\n",
-            "  services.copland.autostart = true; # a server: start it at login (or boot, with linger)\n",
         ] {
             assert!(says.contains(line), "{line} in {says}");
         }
+        /* Started at login and with the session by the module itself (COPL-282). */
+        assert!(!says.contains("autostart") && !says.contains("tray.enable"), "{says}");
         assert!(says.contains(MODULE_DOCS), "{says}");
     }
 
     #[test]
     fn the_module_lines_use_the_modules_option_names() {
         assert_eq!(
-            module_lines(None, true, false),
+            module_lines(None),
             [
                 "services.copland.enable = true;",
                 "services.copland.runtimes = [ pkgs.claude-code pkgs.git pkgs.gh ];",
-                "services.copland.tray.enable = true;",
-                "# services.copland.autostart = true; # on a server; here it starts from its launcher",
             ]
         );
         assert_eq!(
-            module_lines(None, false, true)[2],
-            "services.copland.autostart = true; # a server: start it at login (or boot, with linger)"
-        );
-        assert_eq!(
-            module_lines(Some(Path::new("/w/my \"x\" ${y}.toml")), false, false)[2],
+            module_lines(Some(Path::new("/w/my \"x\" ${y}.toml")))[2],
             "services.copland.configFile = \"/w/my \\\"x\\\" \\${y}.toml\";"
         );
         /* Every option named here is one the module has. */
         let module = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../nix/hm-module.nix")).unwrap();
-        for option in [
-            "enable",
-            "autostart",
-            "runtimes",
-            "configFile",
-            "tray.enable",
-            "tray.autostart",
-        ] {
+        for option in ["enable", "runtimes", "configFile", "tray.enable"] {
             assert!(
                 module.contains(&format!("\n    {option} = ")),
                 "{option} in hm-module.nix"
             );
         }
-        assert!(module_snippet(None, false, false).contains("homeManagerModules.default"));
+        assert!(module_snippet(None).contains("homeManagerModules.default"));
     }
 
     #[test]
@@ -1556,8 +1520,6 @@ mod tests {
         let nix = NixManaged {
             program: "/nix/store/x/bin/copland-daemon".into(),
             config: None,
-            tray: false,
-            autostart: false,
             leftover: Some(unit.clone()),
         };
         let says = nix.to_string();
@@ -1635,7 +1597,7 @@ mod tests {
         (s.nix, s.enabled, s.running) = (false, false, Some(false));
         assert_eq!(
             describe(Some(&s), false),
-            "service: installed, started by hand, not running: `copland-daemon start` starts it \
+            "service: installed, not started at login: run --install-service again, not running: `copland-daemon start` starts it \
              (/home/me/.config/systemd/user/copland-daemon.service)."
         );
     }
@@ -1720,7 +1682,6 @@ Type=simple
         let err = install(
             Path::new("/nonexistent/daemon.toml"),
             Path::new("/tmp/copland-box-0.5.0-linux-x86_64/bin/copland-daemon"),
-            false,
         )
         .unwrap_err();
         let u = err
@@ -1775,7 +1736,7 @@ Type=simple
 
     #[test]
     fn reads_back_the_program_a_plist_runs() {
-        let plist = launchd_plist("/Users/me/a&b <c>/copland-daemon", Some("/c.toml"), "/l.log", true);
+        let plist = launchd_plist("/Users/me/a&b <c>/copland-daemon", Some("/c.toml"), "/l.log");
         assert_eq!(
             plist_program(&plist),
             Some(PathBuf::from("/Users/me/a&b <c>/copland-daemon"))
@@ -1792,7 +1753,6 @@ Type=simple
             "/Volumes/Copland/Copland.app/Contents/MacOS/copland-daemon",
             None,
             "/l.log",
-            false,
         );
         assert_eq!(write_if_changed(&file, &old, plist_program).unwrap(), Wrote::New);
         assert_eq!(write_if_changed(&file, &old, plist_program).unwrap(), Wrote::Same);
@@ -1980,32 +1940,7 @@ Type=simple
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /* COPL-224: `copland-daemon stop` ends a tray that isn't a unit by its lock, and only it. */
-    #[test]
-    fn a_tray_holding_the_config_is_stopped_and_the_daemon_left() {
-        let dir = scratch("stop-tray");
-        let (config, runtime) = (dir.join("daemon.toml"), dir.join("run"));
-        fs::write(&config, "").unwrap();
-        fs::create_dir_all(&runtime).unwrap();
-        let config = fs::canonicalize(&config).unwrap();
-        let tray = || lock::tray_running(&config, &runtime);
-        assert!(!stop_holder("tray", &config, tray, Duration::from_secs(1)).unwrap());
-        let mut daemon = holding(&stub(&dir, "hold"), &config, &runtime, || {
-            lock::running(&config, &runtime).unwrap().is_some()
-        });
-        let program = dir.join("tray");
-        fs::create_dir_all(&program).unwrap();
-        let mut child = holding(&stub(&program, "tray"), &config, &runtime, || tray().unwrap().is_some());
-        assert!(stop_holder("tray", &config, tray, Duration::from_secs(20)).unwrap());
-        assert!(tray().unwrap().is_none());
-        assert!(!child.wait().unwrap().success(), "ended by the signal");
-        assert!(daemon.try_wait().unwrap().is_none(), "the daemon is still running");
-        let _ = daemon.kill();
-        let _ = daemon.wait();
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    /* COPL-224: the tray's Quit Copland goes through the service where there is one. */
+    /* COPL-224: `copland-daemon stop` goes through the service where there is one. */
     #[test]
     fn the_service_is_stopped_by_systemd_or_launchd() {
         assert_eq!(

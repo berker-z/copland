@@ -1,6 +1,6 @@
 //! Starting a program at login through an XDG autostart entry (COPL-65, moved here by COPL-201),
 //! and finding the programs shipped beside this one. The box writes its own entry from its menu,
-//! and the tray's from the same menu; `copland-daemon --setup` offers the tray's. Linux and the
+//! and `copland-daemon --install-service` the tray's, beside the service (COPL-282). Linux and the
 //! other XDG desktops only: macOS has login items instead.
 
 use std::path::{Path, PathBuf};
@@ -164,7 +164,7 @@ pub const TRAY_ENTRY: About<'static> = About {
     name: "Copland tray",
     comment: "What your Copland agents are doing, in the system tray",
     icon: "copland-box",
-    written_by: "copland-box (menu › settings › tray at login) or copland-daemon --setup; that switch removes it",
+    written_by: "copland-daemon --install-service (which --setup and the box run); --uninstall-service removes it",
 };
 
 /// The entry: the program, and `--config` when it isn't the default.
@@ -218,9 +218,9 @@ pub fn graphical(display: Option<&str>, wayland_display: Option<&str>) -> bool {
     display.is_some_and(|d| !d.is_empty()) || wayland_display.is_some_and(|d| !d.is_empty())
 }
 
-/// Whether this looks like a server or a remote machine, where the daemon is worth starting at
-/// login or boot (COPL-223): no display, or a session over SSH (`ssh`: `$SSH_CONNECTION` or
-/// `$SSH_TTY` is set). A workstation starts it by hand.
+/// Whether this looks like a server or a remote machine, where the daemon should also run with
+/// nobody logged in (lingering): no display, or a session over SSH (`ssh`: `$SSH_CONNECTION` or
+/// `$SSH_TTY` is set).
 pub fn headless(display: Option<&str>, wayland_display: Option<&str>, ssh: bool) -> bool {
     ssh || !graphical(display, wayland_display)
 }

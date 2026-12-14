@@ -18,10 +18,8 @@ install -Dm755 "$bin/copland-box" "$root/bin/copland-box"
 install -Dm755 "$bin/copland-daemon" "$root/bin/copland-daemon"
 install -Dm755 "$bin/copland-tray" "$root/bin/copland-tray"
 install -Dm644 "$here/copland-box.desktop" "$root/share/applications/copland-box.desktop"
-# The tray's state icons are built into it; it uses the box's icon for its launcher entry.
-install -Dm644 "$here/copland-tray.desktop" "$root/share/applications/copland-tray.desktop"
-# The daemon's launcher: starts it (or the service) by hand, with a Stop action (COPL-223).
-install -Dm644 "$here/copland-daemon.desktop" "$root/share/applications/copland-daemon.desktop"
+# The box is the only launcher entry (COPL-282): the daemon is a service, and the tray starts
+# with the desktop session from the autostart entry --install-service writes.
 # The headless daemon as a systemd user service, for ~/.local/bin (daemon/README.md, Server mode).
 install -Dm644 "$here/copland-daemon.service" "$root/share/systemd/user/copland-daemon.service"
 
