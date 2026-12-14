@@ -32,11 +32,21 @@
 
 import { DurableObject } from "cloudflare:workers";
 import { createModels } from "@earendil-works/pi-ai/models";
-import { createRegistry, defineExtension, defineTool, Harness, section, type ConversationView } from "@earendil-works/pi-durable";
+import { createRegistry, defineExtension, defineSignal, defineTool, Harness, section, type ConversationView, type TaskId } from "@earendil-works/pi-durable";
+import { bool, obj } from "@earendil-works/pi-schema";
 import { PiHarness } from "agents/harness/pi";
 import { Lifecycle } from "agents/lifecycle";
 import { createAI } from "agents/models/pi-ai";
-import { DESK_TOOLS, DESK_WRITES, parseDeskSay, type DeskServerMessage } from "@/domain/desk";
+import {
+  DESK_TOOLS,
+  DESK_WRITES,
+  parseDeskDecision,
+  parseDeskSay,
+  PROPOSE_DEFINITION,
+  readProposal,
+  type DeskServerMessage,
+  type Proposal,
+} from "@/domain/desk";
 import type { Viewer } from "@/domain/types";
 import type { Env } from "./env";
 import { forbidden } from "./http";
@@ -53,15 +63,41 @@ const MODEL = "@cf/openai/gpt-oss-120b";
 const MAX_TURNS = 6;
 /** What a tool result may put in front of the model; boards can be long. */
 const RESULT_MAX = 6000;
+/**
+ * The most one model call writes, its reasoning included. Pi sends no
+ * max_tokens and Workers AI then stops gpt-oss at 256, which cut a
+ * three-card proposal off mid-argument (stopReason "length").
+ */
+const MAX_OUTPUT = 4096;
+
+/** The provider, with max_tokens on every chat request that doesn't set one. */
+function withMaxTokens<P extends { streamSimple: (...args: never[]) => unknown }>(provider: P, maxTokens: number): P {
+  return new Proxy(provider, {
+    get(target, key) {
+      if (key === "streamSimple") {
+        const stream = target.streamSimple as (model: unknown, context: unknown, options?: { maxTokens?: number }) => unknown;
+        return (model: unknown, context: unknown, options?: { maxTokens?: number }) =>
+          stream.call(target, model, context, { ...options, maxTokens: options?.maxTokens ?? maxTokens });
+      }
+      const value = Reflect.get(target, key, target) as unknown;
+      return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+    },
+  });
+}
 
 /** Set by connectDesk on the request it hands the object. */
 const USER_HEADER = "x-copland-desk-user";
 const ORIGIN_HEADER = "x-copland-desk-origin";
 
+/** The person's answer to a proposal, delivered to its parked call under the call's id. */
+const DECISION = defineSignal({ name: "copland.desk-decision", version: 1, schema: obj({ approve: bool() }) });
+/** Where a parked proposal's Pi task id is kept, by call id, for the pane's decision to find. */
+const PROPOSAL_KEY = (callId: string) => `proposal:${callId}`;
+
 function prompt(owner: string, desk: string): string {
   const today = new Date().toISOString().slice(0, 10);
   return `You are Desk, @${owner}'s assistant inside Copland, a task tracker with boards of cards (tasks, keys like CPL-12) that people and their AI agents work on. You act as @${desk}, with @${owner}'s boards at most at their role.
-You read boards and tasks, comment, move and assign cards, and message @${owner}'s agents, when @${owner} asks. You never run code or do the work yourself: coding and planning go to one of their agents, by assigning the card or messaging the agent. You cannot create cards.
+You read boards and tasks, comment, move and assign cards, and message @${owner}'s agents, when @${owner} asks. You never run code or do the work yourself: coding and planning go to one of their agents, by assigning the card or messaging the agent. You cannot create cards yourself: propose them with propose_cards, and @${owner} approves or rejects.
 Check names with the tools rather than guessing a board, stage or person. Keep answers short, in plain text without markdown: @${owner} is often on a phone. Say what you did, with the task keys. Today is ${today}.`;
 }
 
@@ -71,7 +107,7 @@ export class Desk extends DurableObject<Env> {
   private readonly harness = new PiHarness({
     harness: ({ storage, context, instrument }) => {
       const models = createModels();
-      models.setProvider(this.ai.provider);
+      models.setProvider(withMaxTokens(this.ai.provider, MAX_OUTPUT));
       return Harness.open(
         storage,
         instrument({ models, registry: this.registry, settings: { afterFailedRun: "withdraw", retry: { maxRetries: 1 } } }),
@@ -96,20 +132,76 @@ export class Desk extends DurableObject<Env> {
       defineExtension({
         name: "copland",
         sections: [section("preamble", () => this.preamble(), { tag: false })],
-        tools: toolDefinitions(DESK_TOOLS).map((tool) =>
+        tools: [
+          ...toolDefinitions(DESK_TOOLS).map((tool) =>
+            defineTool({
+              name: tool.name,
+              description: tool.description,
+              parameters: tool.inputSchema,
+              replay: DESK_WRITES.has(tool.name) ? "unsafe" : "safe",
+              execute: async (args) => {
+                const { text, isError } = await this.call(tool.name, args);
+                return { output: [{ type: "text", text: text.length > RESULT_MAX ? `${text.slice(0, RESULT_MAX)}\n…(cut)` : text }], isError };
+              },
+            }),
+          ),
           defineTool({
-            name: tool.name,
-            description: tool.description,
-            parameters: tool.inputSchema,
-            replay: DESK_WRITES.has(tool.name) ? "unsafe" : "safe",
-            execute: async (args) => {
-              const { text, isError } = await this.call(tool.name, args);
-              return { output: [{ type: "text", text: text.length > RESULT_MAX ? `${text.slice(0, RESULT_MAX)}\n…(cut)` : text }], isError };
+            name: PROPOSE_DEFINITION.name,
+            description: PROPOSE_DEFINITION.description,
+            parameters: PROPOSE_DEFINITION.inputSchema,
+            /* It creates cards once woken; a crash midway must not create them twice. */
+            replay: "unsafe",
+            /*
+             * First run: check the board (and parent) exist for Desk, then park
+             * on the person's decision, keyed by the call. The pane shows the
+             * proposal from the call's arguments in the transcript. Woken by
+             * the decision (webSocketMessage "decide"), it runs again: a
+             * rejection says so, an approval creates the cards one by one
+             * through create_task, as Desk.
+             */
+            execute: async (args, api, context) => {
+              const proposal = readProposal(args as Record<string, unknown>);
+              const text = (t: string, isError = false) => ({ output: [{ type: "text" as const, text: t }], isError });
+              const decided = api.wake ? await api.readSignal(DECISION, api.callId, context) : undefined;
+              if (!decided) {
+                const board = await this.call("get_board", { board: proposal.board });
+                if (board.isError) return text(`Not proposed: ${board.text}`, true);
+                if (proposal.parent) {
+                  const parent = await this.call("get_task", { task: proposal.parent });
+                  if (parent.isError) return text(`Not proposed: ${parent.text}`, true);
+                }
+                await this.ctx.storage.put(PROPOSAL_KEY(api.callId), api.taskId);
+                return { kind: "sleep", signals: [DECISION.key(api.callId)] };
+              }
+              await this.ctx.storage.delete(PROPOSAL_KEY(api.callId));
+              if (decided.kind !== "value" || !decided.value.approve) return text(
+                  "Rejected by your owner: they don't want these cards, and none were made. Nothing went wrong. Don't propose again unless they ask; say so briefly, and ask what they'd change if it isn't clear.",
+                );
+              return text(await this.createCards(proposal));
+            },
+            cancel: async (_args, api) => {
+              await this.ctx.storage.delete(PROPOSAL_KEY(api.callId));
             },
           }),
-        ),
+        ],
       }),
     );
+  }
+
+  /** An approved proposal's cards, made through create_task as Desk; what was made and what wasn't. */
+  private async createCards(proposal: Proposal): Promise<string> {
+    const made: string[] = [];
+    const failed: string[] = [];
+    for (const card of proposal.cards) {
+      const args: Record<string, unknown> = { board: proposal.board, title: card.title };
+      if (card.brief) args.brief = card.brief;
+      if (proposal.parent) args.parent = proposal.parent;
+      const { text, isError } = await this.call("create_task", args);
+      const key = isError ? null : (JSON.parse(text) as { created?: { key?: string } }).created?.key;
+      if (key) made.push(`${key} ${card.title}`);
+      else failed.push(`"${card.title}": ${text.slice(0, 200)}`);
+    }
+    return [`Approved: created ${made.length} of ${proposal.cards.length}.`, ...made, ...failed.map((f) => `Not created ${f}`)].join("\n");
   }
 
   /** The person this Desk is for, and the origin links point at, as connectDesk first said. */
@@ -202,7 +294,7 @@ export class Desk extends DurableObject<Env> {
     if (raw === "ping") return socket.send("pong");
     try {
       await this.watch();
-      const message = JSON.parse(raw) as { type?: unknown; text?: unknown };
+      const message = JSON.parse(raw) as { type?: unknown; text?: unknown; callId?: unknown; approve?: unknown };
       if (message.type === "say") {
         const text = parseDeskSay(message);
         await this.harness.submit(text);
@@ -210,6 +302,13 @@ export class Desk extends DurableObject<Env> {
         await this.harness.abort();
       } else if (message.type === "clear") {
         await this.harness.session().reset();
+      } else if (message.type === "decide") {
+        /* Only the person's socket gets here: the model has no way to answer its own proposal. */
+        const { callId, approve } = parseDeskDecision(message);
+        const taskId = await this.ctx.storage.get<TaskId>(PROPOSAL_KEY(callId));
+        if (taskId === undefined) throw new Error("That proposal is no longer waiting");
+        const result = await this.harness.signal(taskId, DECISION, callId, { approve });
+        if (result !== "delivered") throw new Error(result === "duplicate" ? "Already answered" : "That proposal is no longer waiting");
       }
     } catch (error) {
       this.send(socket, { type: "error", message: error instanceof Error ? error.message : String(error) });

@@ -29,8 +29,85 @@ export const DESK_WRITES: ReadonlySet<string> = new Set(["comment_on_task", "mov
 /** The most one chat message holds. */
 export const DESK_MESSAGE_MAX = 2000;
 
-/** What the pane sends. */
-export type DeskClientMessage = { type: "say"; text: string } | { type: "stop" } | { type: "clear" };
+/* ------------------------------------------------------- proposals --- */
+
+/**
+ * Desk's one tool of its own (COPL-255): new cards are where plans get
+ * vetted, so Desk never creates one. It proposes them, the call waits, and
+ * the person's Approve in the pane creates them all; Reject tells the model
+ * no. worker/desk.ts runs it.
+ */
+export const PROPOSE_TOOL = "propose_cards";
+export const PROPOSAL_MAX_CARDS = 10;
+
+export const PROPOSE_DEFINITION = {
+  name: PROPOSE_TOOL,
+  description: `Propose new cards for @owner to approve; the only way you can get cards created. Name one board, optionally a parent task on it, and up to ${PROPOSAL_MAX_CARDS} cards with a title and a short brief each. The call waits until @owner taps Approve or Reject in the chat, then says which, with the keys of the cards made. Don't repeat the proposal in your answer: the chat shows it.`,
+  inputSchema: {
+    type: "object",
+    properties: {
+      board: { type: "string", description: "Board key or name, as list_boards gives it" },
+      parent: { type: "string", description: "Optional: the key of an existing task on that board they go under" },
+      cards: {
+        type: "array",
+        minItems: 1,
+        maxItems: PROPOSAL_MAX_CARDS,
+        items: {
+          type: "object",
+          properties: {
+            title: { type: "string" },
+            brief: { type: "string", description: "Markdown, a few lines" },
+          },
+          required: ["title"],
+          additionalProperties: false,
+        },
+      },
+    },
+    required: ["board", "cards"],
+    additionalProperties: false,
+  },
+} as const;
+
+export interface ProposedCard {
+  title: string;
+  brief?: string;
+}
+export interface Proposal {
+  board: string;
+  parent?: string;
+  cards: ProposedCard[];
+}
+
+/** A proposal's arguments as the pane shows them; the model's, so read with care. */
+export function readProposal(args: Record<string, unknown>): Proposal {
+  const cards = Array.isArray(args.cards) ? args.cards : [];
+  return {
+    board: typeof args.board === "string" ? args.board : "?",
+    parent: typeof args.parent === "string" && args.parent ? args.parent : undefined,
+    cards: cards
+      .filter((c): c is Record<string, unknown> => typeof c === "object" && c !== null)
+      .map((c) => ({ title: typeof c.title === "string" ? c.title : "?", brief: typeof c.brief === "string" && c.brief ? c.brief : undefined })),
+  };
+}
+
+/** How a proposal's call ended, from the first word of its result (worker/desk.ts writes them). */
+export type ProposalState = "pending" | "approved" | "rejected" | "failed";
+export const proposalState = (result: string | null, isError: boolean): ProposalState =>
+  result === null ? "pending" : isError ? "failed" : result.startsWith("Rejected") ? "rejected" : "approved";
+
+/** What the pane sends. A decision answers a proposal, by its tool call's id. */
+export type DeskClientMessage =
+  | { type: "say"; text: string }
+  | { type: "stop" }
+  | { type: "clear" }
+  | { type: "decide"; callId: string; approve: boolean };
+
+/** A decision's fields, or why it is refused. */
+export function parseDeskDecision(message: { callId?: unknown; approve?: unknown }): { callId: string; approve: boolean } {
+  if (typeof message.callId !== "string" || !message.callId || message.callId.length > 200) throw new Error("Which proposal?");
+  if (typeof message.approve !== "boolean") throw new Error("Approve or reject?");
+  return { callId: message.callId, approve: message.approve };
+}
 
 /** What the object sends: the view, its changes, or why something it was asked failed. */
 export type DeskServerMessage =
@@ -51,6 +128,7 @@ export function parseDeskSay(message: { text?: unknown }): string {
 type Part = { type: string; text?: string; name?: string; id?: string; arguments?: Record<string, unknown> };
 interface PiMessage {
   role: string;
+  stopReason?: string;
   content: string | Part[];
   toolCallId?: string;
   toolName?: string;
@@ -78,6 +156,7 @@ export type DeskLine =
   | { kind: "you"; id: string; text: string }
   | { kind: "desk"; id: string; text: string }
   | { kind: "action"; id: string; tool: string; what: string; error: string | null }
+  | { kind: "proposal"; id: string; callId: string; proposal: Proposal; state: ProposalState; result: string | null }
   | { kind: "note"; id: string; text: string };
 
 /** What the session is doing now, beside the lines. */
@@ -134,6 +213,8 @@ const FAILURES: Record<string, string> = {
 export function deskLines(view: PiView | null): { lines: DeskLine[]; live: DeskLive } {
   const lines: DeskLine[] = [];
   const calls = new Map<string, { tool: string; args: Record<string, unknown> }>();
+  /** Proposal lines by call id, to settle when the call's result comes. */
+  const proposals = new Map<string, number>();
   for (const entry of view?.entries ?? []) {
     if (entry.kind === "pi.reset") {
       lines.push({ kind: "note", id: entry.id, text: "New chat" });
@@ -150,7 +231,19 @@ export function deskLines(view: PiView | null): { lines: DeskLine[]; live: DeskL
         }
         const text = plainText(textOf(message.content).trim());
         if (text) lines.push({ kind: "desk", id, text });
+        for (const part of message.content) {
+          if (part.type !== "toolCall" || part.name !== PROPOSE_TOOL || !part.id) continue;
+          proposals.set(part.id, lines.length);
+          lines.push({ kind: "proposal", id: `${id}.${part.id}`, callId: part.id, proposal: readProposal(part.arguments ?? {}), state: "pending", result: null });
+        }
       } else if (message.role === "toolResult") {
+        const at = message.toolCallId ? proposals.get(message.toolCallId) : undefined;
+        const held = at === undefined ? undefined : lines[at];
+        if (held?.kind === "proposal") {
+          const result = textOf(message.content);
+          lines[at!] = { ...held, state: proposalState(result, !!message.isError), result: result.slice(0, 400) };
+          continue;
+        }
         const call = message.toolCallId ? calls.get(message.toolCallId) : undefined;
         const tool = call?.tool ?? message.toolName ?? "?";
         lines.push({
@@ -164,15 +257,27 @@ export function deskLines(view: PiView | null): { lines: DeskLine[]; live: DeskL
     }
   }
   const live = (view?.docs["pi.live"] ?? {}) as PiLive;
+  const busy = live.run !== undefined;
+  /* A proposal waits only while its call is live; one whose run ended without an answer (stopped, cut off) waits for nothing. */
+  const waiting = new Set((live.tools ?? []).filter((t) => t.status !== "done").map((t) => t.callId));
+  for (const [i, line] of lines.entries()) {
+    if (line.kind === "proposal" && line.state === "pending" && !waiting.has(line.callId)) {
+      lines[i] = { ...line, state: "failed", result: "Not waiting any more: the run ended first" };
+    }
+  }
+  const last = view?.entries.at(-1)?.model?.at(-1);
   const failure = live.runFailure
     ? `${FAILURES[live.runFailure.reason] ?? `Ended: ${live.runFailure.reason}`}${live.runFailure.detail && live.runFailure.reason === "model_error" ? ` (${live.runFailure.detail.slice(0, 160)})` : ""}`
-    : null;
+    : last?.role === "assistant" && last.stopReason === "length"
+      ? "The answer was cut off at its length limit; ask again more narrowly"
+      : null;
   return {
     lines,
     live: {
-      busy: live.run !== undefined,
+      busy,
       streaming: live.generation?.message?.content ? plainText(textOf(live.generation.message.content)) : "",
-      running: (live.tools ?? []).filter((t) => t.status !== "done").map((t) => t.name),
+      /* A proposal waiting for you isn't "running": its card says so. */
+      running: (live.tools ?? []).filter((t) => t.status !== "done" && t.name !== PROPOSE_TOOL).map((t) => t.name),
       failure: live.run === undefined ? failure : null,
     },
   };

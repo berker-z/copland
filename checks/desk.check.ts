@@ -189,7 +189,67 @@ t("a run in flight shows as busy, with its stream and running tools", drawn.live
 const unanswered = deskLines({ entries: [], docs: { "pi.live": { runFailure: { reason: "turn_limit" } } } });
 t("a run that ended unanswered says why", !unanswered.live.busy && /too many steps/.test(unanswered.live.failure ?? ""));
 t("no view yet is an empty chat", deskLines(null).lines.length === 0);
-const { plainText } = await import("../src/domain/desk.ts");
+const { plainText, parseDeskDecision, PROPOSE_DEFINITION, PROPOSE_TOOL } = await import("../src/domain/desk.ts");
+
+/* --- proposals (COPL-255) --- */
+const proposing = (result?: { text: string; isError: boolean }) => ({
+  entries: [
+    { id: "1", kind: "pi.user", model: [{ role: "user", content: "Plan the launch" }] },
+    {
+      id: "2",
+      kind: "pi.assistant",
+      model: [
+        {
+          role: "assistant",
+          content: [
+            { type: "text", text: "Here's a plan." },
+            { type: "toolCall", id: "p1", name: PROPOSE_TOOL, arguments: { board: "NEW", parent: "NEW-1", cards: [{ title: "Write copy", brief: "Short" }, { title: "Ship" }, "junk"] } },
+          ],
+        },
+      ],
+    },
+    ...(result ? [{ id: "3", kind: "pi.tool-result", model: [{ role: "toolResult", toolCallId: "p1", toolName: PROPOSE_TOOL, content: [{ type: "text", text: result.text }], isError: result.isError }] }] : []),
+  ],
+  docs: { "pi.live": result ? {} : { run: { turns: 1 }, tools: [{ callId: "p1", name: PROPOSE_TOOL, status: "running" }] } },
+});
+const pending = deskLines(proposing());
+const card = pending.lines[2];
+t(
+  "a proposal shows as one waiting card after Desk's words, its odd entries dropped",
+  pending.lines.map((l) => l.kind).join(",") === "you,desk,proposal" &&
+    card.kind === "proposal" &&
+    card.state === "pending" &&
+    card.callId === "p1" &&
+    card.proposal.parent === "NEW-1" &&
+    card.proposal.cards.map((c) => c.title).join("|") === "Write copy|Ship",
+);
+t("a waiting proposal is not a running tool", pending.live.busy && pending.live.running.length === 0);
+const settled = (text: string, isError = false) => deskLines(proposing({ text, isError })).lines.filter((l) => l.kind === "proposal" || l.kind === "action");
+const approved = settled("Approved: created 2 of 2.\nNEW-2 Write copy\nNEW-3 Ship");
+t("its result settles the card in place, with no action line", approved.length === 1 && approved[0].kind === "proposal" && approved[0].state === "approved" && /NEW-3/.test(approved[0].result ?? ""));
+t("a rejection and a failure read as such", (settled("Rejected: no cards")[0] as { state: string }).state === "rejected" && (settled("Not proposed: No such board", true)[0] as { state: string }).state === "failed");
+t(
+  "a decision needs a call and a yes or no",
+  parseDeskDecision({ callId: "p1", approve: false }).approve === false && (await throws(() => parseDeskDecision({ callId: "p1", approve: "yes" }))) && (await throws(() => parseDeskDecision({ approve: true }))),
+);
+t(
+  "the proposal tool takes only a board, a parent and cards, and isn't an MCP tool",
+  Object.keys(PROPOSE_DEFINITION.inputSchema.properties).join() === "board,parent,cards" && !mcpSource.includes(`name: "${PROPOSE_TOOL}"`) && !(DESK_TOOLS as readonly string[]).includes(PROPOSE_TOOL),
+);
+const stale = proposing();
+stale.docs["pi.live"] = {};
+const lastCall = stale.entries[1].model[0] as { stopReason?: string };
+lastCall.stopReason = "length";
+const staleLines = deskLines(stale);
+t(
+  "a proposal whose run ended unanswered no longer offers buttons, and a cut-off answer says so",
+  staleLines.lines[2].kind === "proposal" && staleLines.lines[2].state === "failed" && /cut off/.test(staleLines.live.failure ?? ""),
+);
+const deskSource = (await import("node:fs")).readFileSync("src/worker/desk.ts", "utf8");
+t(
+  "only the pane's decide message signals a proposal, and approving goes through create_task",
+  (deskSource.match(/harness\.signal\(/g) ?? []).length === 1 && /type === "decide"/.test(deskSource) && /this\.call\("create_task"/.test(deskSource),
+);
 t(
   "the model's markdown and its odd hyphen come out plain, so keys stay keys",
   plainText("Moved **LNCH‑2** to *doing*, see a*b*c") === "Moved LNCH-2 to doing, see a*b*c",

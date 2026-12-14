@@ -9,6 +9,11 @@
    block cursor and the tools running show as pulsing lines. Task keys in
    either are links to the task on its board.
 
+   New cards come as a proposal (COPL-255): a bordered block with the board,
+   the parent and each card, and approve/reject buttons while Desk's call
+   waits on them. Approve creates them all; afterwards the block says how it
+   ended, with the new keys.
+
    The box at the bottom grows to four lines; enter sends, shift+enter
    breaks the line. While Desk is busy the button is "stop". What you send
    then waits its turn: Pi answers it after the current run. "New chat"
@@ -45,8 +50,63 @@ function linked(text: string): ReactNode {
   return out.map((part, i) => <Fragment key={i}>{part}</Fragment>);
 }
 
-function Line({ line }: { line: DeskLine }) {
+type ProposalLine = Extract<DeskLine, { kind: "proposal" }>;
+
+/**
+ * New cards Desk proposes: where, and each title with its brief. While the
+ * call waits, Approve creates them all and Reject says no; afterwards the
+ * buttons give way to how it ended, with the keys of what was made.
+ */
+function ProposalCard({ line, decide }: { line: ProposalLine; decide: (approve: boolean) => boolean }) {
+  const [sent, setSent] = useState(false);
+  const { proposal, state } = line;
+  const count = proposal.cards.length;
+  return (
+    <div className="border border-faint">
+      <p className="px-2.5 py-1.5 border-b border-divider text-xs text-muted">
+        {count} new card{count === 1 ? "" : "s"} on <span className="text-ink">{proposal.board}</span>
+        {proposal.parent && <> under {linked(proposal.parent)}</>}
+      </p>
+      <ol className="px-2.5 py-2 space-y-1.5">
+        {proposal.cards.map((card, i) => (
+          <li key={i} className="break-words">
+            <p className="text-bright">{card.title}</p>
+            {card.brief && <p className="text-xs text-muted whitespace-pre-wrap line-clamp-4">{card.brief}</p>}
+          </li>
+        ))}
+      </ol>
+      <div className="px-2.5 py-2 border-t border-divider">
+        {state === "pending" ? (
+          <div className="flex gap-2">
+            <button
+              onClick={() => decide(true) && setSent(true)}
+              disabled={sent}
+              className="flex-1 px-3 py-1.5 pointer-coarse:py-2.5 border border-green text-green hover:bg-green/10 transition-colors disabled:opacity-50"
+            >
+              {sent ? "…" : `approve${count > 1 ? ` all ${count}` : ""}`}
+            </button>
+            <button
+              onClick={() => decide(false) && setSent(true)}
+              disabled={sent}
+              className="px-3 py-1.5 pointer-coarse:py-2.5 border border-faint text-ink hover:border-red hover:text-red transition-colors disabled:opacity-50"
+            >
+              reject
+            </button>
+          </div>
+        ) : (
+          <p className={`text-xs whitespace-pre-wrap break-words ${state === "approved" ? "text-green" : state === "failed" ? "text-red" : "text-muted"}`}>
+            {state === "rejected" ? "rejected" : linked(line.result ?? state)}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Line({ line, decide }: { line: DeskLine; decide: (callId: string, approve: boolean) => boolean }) {
   switch (line.kind) {
+    case "proposal":
+      return <ProposalCard line={line} decide={(approve) => decide(line.callId, approve)} />;
     case "you":
       return (
         <p className="bg-raised text-bright px-2.5 py-1.5 whitespace-pre-wrap break-words">
@@ -115,7 +175,10 @@ export function DeskPane() {
     }
   };
 
-  const meta = status !== "open" ? (status === "connecting" ? "connecting…" : "offline") : live.busy ? "working…" : undefined;
+  /* A proposal waiting for your answer keeps the run open, but nothing is working. */
+  const waiting = live.busy && lines.some((l) => l.kind === "proposal" && l.state === "pending");
+  const meta =
+    status !== "open" ? (status === "connecting" ? "connecting…" : "offline") : waiting ? "waiting for you" : live.busy ? "working…" : undefined;
 
   return (
     <WidgetFrame
@@ -153,7 +216,7 @@ export function DeskPane() {
             </div>
           )}
           {lines.map((line) => (
-            <Line key={line.id} line={line} />
+            <Line key={line.id} line={line} decide={(callId, approve) => send({ type: "decide", callId, approve })} />
           ))}
           {live.running.map((tool, i) => (
             <p key={`${tool}-${i}`} className="text-xs text-muted animate-pulse">
@@ -161,7 +224,7 @@ export function DeskPane() {
               {actionWhat(tool)}…
             </p>
           ))}
-          {live.busy && (
+          {live.busy && !waiting && (
             <p className="text-ink whitespace-pre-wrap break-words">
               {linked(live.streaming)}
               <span className="inline-block w-[0.6em] h-[1.1em] align-text-bottom bg-muted animate-pulse" aria-hidden />

@@ -22,6 +22,14 @@ removable: its agent and its tables come out with one migration, and the
 - [x] The /desk pane (COPL-254, `src/features/desk/`), off by default.
       Seen at 1600px and 390px in headless Chrome against `vite` dev; not
       on a real phone yet, and the on-screen keyboard is untried.
+- [x] Desk proposes new cards and Approve creates them (COPL-255,
+      `propose_cards` in `src/worker/desk.ts`). Tried with the real model:
+      approved (two cards made under LNCH-1, history "via Desk") and
+      rejected (it said so and stopped).
+- [ ] Approved cards say "created by @owner/desk"; that the owner approved
+      them is only in the chat. A crash halfway through creating them
+      leaves the ones made so far, and the call is not retried.
+- [ ] No editing a proposal before approving; reject and ask again.
 - [ ] Not tried deployed: the Worker bundle grows to about 850 KB gzipped
       with the Pi packages, under the Free plan's 3 MB, and the `AI`
       binding and the new `v2` Durable Object migration need a deploy.

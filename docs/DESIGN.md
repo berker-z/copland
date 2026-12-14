@@ -159,6 +159,14 @@ The daemon's window keeps a copy of the table in `daemon/box/src/theme.rs`; add 
   as a `text-faint` rule with the words in it. The box is a textarea that
   grows to four lines, enter sends and shift+enter breaks the line; while
   Desk is busy and the box is empty its button is "stop", red on hover.
+  New cards Desk proposes are a `border-faint` block: a `text-xs
+  text-muted` line naming the board and parent, each card's title in
+  `text-bright` with its brief `text-xs text-muted` under it (four lines
+  at most), and two buttons: "approve all N", `border-green text-green`,
+  taking the width, and "reject", red on hover. Once answered the buttons
+  give way to one `text-xs` line: the new keys in `text-green`, "rejected"
+  in `text-muted`, or what went wrong in `text-red`. While one waits the
+  header's meta says "waiting for you".
   Off by default in the widget registry: each message spends model quota.
 - `src/features/shell/StatusLine.tsx` — statusline and phone menu; its
   readouts are in `topbar.tsx`, the inbox bell in
