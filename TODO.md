@@ -694,8 +694,11 @@ docs/DESIGN.md under Touch.
   is kept (`task_code.base_ref`, migration 0043) and drift measures against
   it, re-measuring the PRs into a branch when that branch is pushed. A
   retarget clears base, drift and re-check. Pinned in
-  `checks/drift.check.ts`. The daemon's stacking and the guide's stack
-  instructions are COPL-240 and 242
+  `checks/drift.check.ts`
+- How a lane builds and merges its stack (COPL-240): the guide's Stacks
+  paragraph and `docs/GITHUB.md`'s Stacked PRs section, pinned in
+  `checks/mcp.check.ts`. The daemon's lane prompt still says to land each
+  task before the next; pointing it at the guide is COPL-242
 - Messages in the browser (COPL-108, for COPL-44): one line to message an
   agent on its settings page (saying it waits for the next run while one is
   going), a nudge in the task modal's header for your own agents on the

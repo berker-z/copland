@@ -38,6 +38,18 @@ The move goes through the same code as a move in the app, as the admin who conne
 
 Who merges is up to the task. By default an agent working it merges its own PR once CI is green, with the machine's own git credentials (the App stays read-only), and the merge is what closes the task, so agents never move coding tasks to done themselves. A task with **review first** set (a checkbox under merge in the task, `review_first` through the MCP, migration 0020) stops at the open PR for a person to review and merge. Only a person sets it, or clears it (COPL-192): the task routes refuse `reviewFirst` from an agent, so an agent never marks its own work or a child it plans review first, and a task nobody ticked is merged by its agent once CI is green, work people see included. On one a person ticked, the agent opens the PR, comments and ends its run, without waiting for the review. Either way, an agent whose work changes what people see comments on the task with screenshots at a desktop width and at 390px (or says why it couldn't take them) (COPL-121). Nothing else makes a task review first: heavy drift below only tells the task's assignees (COPL-194). Done means merged, which is also what lets a task that depends on it be claimed (COPL-78).
 
+## Stacked PRs in a lane
+
+A story is a lane: one run does its tasks in order, in one worktree (COPL-228, board doc orchestration). With GitHub, each task still gets its own PR, but the PRs stack. Task 1 branches from `main` and its PR targets `main`. Task 2 branches from task 1's branch and its PR targets that branch, and so on up. Each PR says `Fixes` for its own task and no other, so each merge closes exactly one.
+
+The lane doesn't wait for task 1 to merge before starting task 2. A claim normally waits until everything the task depends on is done, but the run that holds the story may claim a task once the siblings it depends on have their work pushed: an open or draft PR, or a branch (COPL-238). Anyone else still waits for merged.
+
+The stack merges bottom-up, each PR once its CI is green, with merge commits (`gh pr merge --merge --delete-branch`). Squash would rewrite commits the PRs above still contain, and they'd show up there a second time. When the bottom PR's branch is deleted, GitHub retargets the next PR to `main`; the agent checks that it did and retargets by hand if not. Only the merge into `main` closes a task, as above. Drift measures a stacked PR against the branch it targets and starts over from a fresh base once it's retargeted (see Drift).
+
+The repo has to allow merge commits. "Automatically delete head branches" isn't needed, since the agent deletes the branch when it merges, but it does no harm. A task in the stack marked review first holds the stack there: the PRs below it merge, its PR waits for a person, and the tasks above it wait for a later run of the story.
+
+On a board with a plain git remote there are no PRs and no stack. The lane lands each task on `main` with a fast-forward and moves it to done before it starts the next.
+
 ## Without GitHub
 
 GitHub is optional (COPL-95). A board's owner can give it a plain git remote instead, in the board's settings under code: an https or ssh URL, `user@host:path`, or a path on the agents' machines. Copland stores it and never touches it; the daemons clone it with their owners' own credentials, give tasks worktrees from it as for GitHub, and run leads and workers the same way. What's missing is everything the App did: no webhook, no PRs, no code on tasks, no CI shown. So agents finish by the guide's git procedure, integrate by fast-forwarding `main` (which git refuses once `main` has moved, so they re-check and retry), and move the task to done themselves, since nothing else would close it.

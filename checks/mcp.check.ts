@@ -175,7 +175,7 @@ t(
 /* Stories are lanes (COPL-237): a lead plans an epic as stories, and a story's run does its tasks in turn. */
 t(
   "the guide's Leading section plans an epic as stories that are lanes, and runs a story as one",
-  /A story is a lane: one run does its tasks one after another in one worktree, each on its own branch from main/.test(leading) &&
+  /A story is a lane: one run does its tasks one after another in one worktree, one branch and one PR each; with GitHub the PRs stack/.test(leading) &&
     /tasks that touch the same files go in the same story, stories that share no files run side by side, and a story that needs another's result depends_on it/.test(leading) &&
     leading.includes("Parallelism comes from stories, not tasks") &&
     leading.includes("with no approval step") &&
@@ -184,8 +184,19 @@ t(
     !/An epic or a story[^.]*is led/.test(leading),
 );
 t(
-  "the guide's Code section says a lane makes each task's branch from main as it is then",
-  /A story's run \(a lane, see Leading\) starts detached at main instead and makes each task's branch itself/.test(code),
+  "the guide's Code section says a lane makes each task's branch, stacked with GitHub and from main without",
+  /A story's run \(a lane, see Leading\) starts detached at main instead and makes each task's branch itself[^.]*with GitHub as a stack[^.]*plain git remote from main/.test(code),
+);
+/* A lane's stack (COPL-240): bases, Fixes per PR, bottom-up merge commits, retargeting, review_first holding it. */
+const stacks = para("Stacks");
+t(
+  "the guide's Stacks section says how a lane builds and merges its stack",
+  stacks.includes("gh pr create --base <branch below>") &&
+    /Fixes <its own key>\\?` and names no other task/.test(stacks) &&
+    /Merge bottom-up[^.]*never a squash/.test(stacks) &&
+    stacks.includes("gh pr edit <n> --base main") &&
+    /review_first on a task in the stack[^.]*end the lane there/.test(stacks) &&
+    stacks.includes("git push origin HEAD:main"),
 );
 t(
   "the guide's Leading section puts what a child has to act on in that child's brief",
