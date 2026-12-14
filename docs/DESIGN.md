@@ -167,8 +167,8 @@ The daemon's window keeps a copy of the table in `daemon/box/src/theme.rs`; add 
   taking the width, and "reject", red on hover. Once answered the buttons
   give way to one `text-xs` line: the new keys in `text-green`, "rejected"
   in `text-muted`, or what went wrong in `text-red`. While one waits the
-  header's meta says "waiting for you". News, what moved on its own on
-  work Desk touched ("@sam/dev's run on LNCH-8 finished"), is a `text-xs
+  header's meta says "waiting for you". News, what reached Desk's inbox
+  besides your requests ("@ada commented on LNCH-8: …"), is a `text-xs
   text-ink` line behind a `border-l-2 border-muted` rule, placed among
   the rest by time.
   Off by default in the widget registry: each message spends model quota.

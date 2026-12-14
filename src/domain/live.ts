@@ -82,6 +82,13 @@ export interface LiveEvent extends Partial<BoardChange> {
   tab: string | null;
 }
 
+/**
+ * Whether a Desk agent's hub passes an event on to the Desk object
+ * (COPL-281): only one that touched the agent's inbox. Desk is on every
+ * board, so every board write reaches its hub; none of them wakes Desk.
+ */
+export const deskWakes = (event: LiveEvent): boolean => event.topics.includes("inbox");
+
 /** An event that moves only overlap: no task's row, no version (BoardChange.overlap). */
 export const onlyOverlap = (e: BoardChange) => e.overlap === true && e.tasks?.length === 0 && e.version === undefined;
 

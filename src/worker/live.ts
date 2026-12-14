@@ -23,8 +23,9 @@
    can't say. A missed message costs a read, never a stale screen.
 
    Desk listens too (COPL-256), without a socket: its agent's hub, told
-   whose Desk it is (forwardToDesk), passes each event on to that Desk
-   object (desk.ts hear), which decides whether it is news.
+   whose Desk it is (forwardToDesk), passes each event that touched the
+   agent's inbox on to that Desk object (desk.ts hear), which works through
+   its unread items (COPL-281). Board changes stay in the hub.
 
    The daemon and the box listen too (COPL-62), with a Bearer token in the
    upgrade's Authorization header, resolved like any other request. A socket
@@ -46,7 +47,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 import { HOST_HEADER, parseHostname } from "@/domain/hosts";
-import { listeningSockets, onlyOverlap, type BoardChange, type Listening, type LiveEvent, type LiveTopic } from "@/domain/live";
+import { deskWakes, listeningSockets, onlyOverlap, type BoardChange, type Listening, type LiveEvent, type LiveTopic } from "@/domain/live";
 import type { Viewer } from "@/domain/types";
 import type { Env } from "./env";
 import { forbidden } from "./http";
@@ -103,7 +104,12 @@ export class LiveHub extends DurableObject<Env> {
         /* Closing under us; webSocketClose tidies up. */
       }
     }
-    /* A Desk agent's hub has no sockets of its own; it passes what it hears to its owner's Desk (COPL-256). */
+    /*
+     * A Desk agent's hub has no sockets of its own; it passes what touched
+     * the agent's inbox to its owner's Desk (COPL-256), and nothing else:
+     * Desk is on every board, and a board change is no work for it (COPL-281).
+     */
+    if (!deskWakes(event)) return;
     const owner = await this.deskOwner();
     if (owner) {
       try {

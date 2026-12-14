@@ -95,12 +95,15 @@ removable: its agent and its tables come out with one migration, and the
       touched, others' moves, edits, comments and finished runs, passed on
       by the Desk agent's hub. Tried on `vite` dev with a test agent:
       reply, claim, comment and finished run each showed up as they
-      happened.
-- [ ] Every write on its owner's boards wakes the Desk object for a
-      storage read, because Desk is on all of them; fine at one person's
-      scale, worth a filter in the hub if it shows in the bill. Each hub's
-      broadcast also reads one storage key once per instance to learn
-      whether it is a Desk's.
+      happened. Since COPL-281 news is what its inbox holds besides its
+      owner's requests: replies, others' mentions, comments on cards it is
+      part of. Moves and finished runs on cards it touched no longer show.
+- [x] Desk wakes only on its inbox and works through every unread item
+      (COPL-281): the hub passes on only events that touched the agent's
+      inbox, and each wake (and each app open) reads all unread items,
+      oldest first, so mentions from before Desk was set up get done.
+      Pinned in `checks/desk.check.ts`; not yet tried against the real
+      model.
 - [x] Desk is on for everyone and acts on its owner's @mentions (COPL-256,
       after "tagged desk on two cards and nothing happened"): it was made,
       and put on boards, only when the pane opened, and mentions were only
@@ -113,8 +116,6 @@ removable: its agent and its tables come out with one migration, and the
       always on for it, `list_events` is one of its tools, called when asked
       about their time. Read only; writing events stays out. Pinned in
       `checks/desk.check.ts`; not yet tried against the real model
-- [ ] News reads at most 20 of each kind per event; a burst bigger than
-      that can skip some, since the cursor moves to the newest read.
 - [ ] Whether the news in the prompt helps the model is untested: asked
       "any word from scout?", it read its inbox instead.
 - [ ] Not tried deployed: the Worker bundle grows to about 850 KB gzipped
