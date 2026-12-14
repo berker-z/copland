@@ -29,6 +29,11 @@ board doc "orchestration hardening, later".
       abandoned work. `GET /api/tasks/ready` reads it; claim admission keeps
       its own checks. `checks/eligibility.check.ts` holds SQL and rule to
       each other over every combination.
+- [x] The stranded sweep keeps deliberate waits (COPL-292): it moves only
+      abandoned work by that rule, so review_first work with an open PR, a
+      story held for review, a lane's pushed tasks and a queued merge stay;
+      a stale merge place no longer blocks recovery; the move is guarded
+      (`patchTask`'s `guard`) against a claim or a close after it looked.
 
 ### Which box runs each agent (COPL-262)
 

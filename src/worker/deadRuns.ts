@@ -50,6 +50,7 @@ import type { Env } from "./env";
 import { HttpError } from "./http";
 import { Changes } from "./live";
 import { agentContext } from "./repo/agents";
+import { dispositionSql } from "./repo/eligibility";
 import { findTask, listStages } from "./repo/tasks";
 import { findUserById, rowToUser } from "./repo/users";
 import { postComment } from "./routes/comments";
@@ -85,6 +86,41 @@ export const STRANDED_MS = 60 * 60 * 1000;
 /** Tasks returned per sweep. */
 const STRANDED_BATCH = 20;
 
+/** The agent a task is assigned to (the first by id when there are several): whose work it is, for the sweep. */
+const AGENT_OF = `(SELECT a.user_id FROM task_assignees a JOIN users u ON u.id = a.user_id
+                    WHERE a.task_id = t.id AND u.kind = 'agent' ORDER BY a.user_id LIMIT 1)`;
+
+/**
+ * Stranded: open, in an active stage, assigned to an agent and to no person
+ * (a person's task in progress needs no claim, and is theirs to move),
+ * unchanged since `?1`, no claim on it live or lapsed since then, and
+ * abandoned by the one rule for why work waits (domain/eligibility.ts,
+ * COPL-291): no merge place that still stands, not a lane's task, not a
+ * parent following its children, not waiting for review. For task `t` in
+ * stage `s`.
+ */
+const STRANDED = `s.category = 'active' AND t.deleted_at IS NULL AND t.completed_at IS NULL AND t.updated_at < ?1
+  AND EXISTS (SELECT 1 FROM task_assignees a JOIN users u ON u.id = a.user_id WHERE a.task_id = t.id AND u.kind = 'agent')
+  AND NOT EXISTS (SELECT 1 FROM task_assignees a JOIN users u ON u.id = a.user_id WHERE a.task_id = t.id AND u.kind = 'person')
+  AND NOT EXISTS (SELECT 1 FROM task_claims c WHERE c.task_id = t.id AND c.claimed_until > ?1)
+  AND (${dispositionSql(AGENT_OF)}) = 'abandoned'`;
+
+/**
+ * The sweep's move, guarded (routes/tasks.ts patchTask): it lands only if
+ * the task is still stranded, and unchanged since it was found, inside the
+ * write's own batch. A run that claimed it, a person who moved or closed it,
+ * a merge place or a PR that came meanwhile: any of them and nothing moves.
+ */
+function strandedGuard(db: D1Database, taskId: string, updatedAt: string, quiet: string): D1PreparedStatement {
+  return db
+    .prepare(
+      `INSERT INTO task_claims (task_id, run_id, user_id, claimed_until)
+       SELECT ?2, NULL, NULL, NULL WHERE NOT EXISTS (
+         SELECT 1 FROM tasks t JOIN stages s ON s.id = t.stage_id WHERE t.id = ?2 AND t.updated_at = ?3 AND ${STRANDED})`,
+    )
+    .bind(quiet, taskId, updatedAt);
+}
+
 /**
  * Agent work left in an active stage with nobody on it goes back to todo
  * (COPL-260). putBack covers a supervised run that dies; nothing covered a
@@ -94,14 +130,23 @@ const STRANDED_BATCH = 20;
  * and a story's tasks are its lane's alone; COPL-228 and COPL-229 sat in
  * doing for seven weeks that way.
  *
- * Stranded means: open, in an active stage, assigned to an agent and to no
- * person (a person's task in progress needs no claim, and is theirs to
- * move), unchanged for STRANDED_MS, no claim on it live or lapsed within
- * that time, no place on a merge lock (a queued lane waits for its turn
- * with no run, COPL-230), and no child in an active or blocked stage (a parent that is
- * active because its children are follows them, see followChildren). Each
- * goes to the board's first todo stage as its agent's change, signed in the
- * history, with a comment saying why. Run from the cron on the hour.
+ * What counts is STRANDED above (COPL-292). Deliberate waits stay where they
+ * are through any number of sweeps: a review_first task, or a story one of
+ * whose tasks is review_first, with its PR open (or on a board without
+ * GitHub, where there is no PR to wait on); a lane's tasks, pushed on the
+ * story's branch and waiting for its PR, which recover with their story and
+ * never on their own; a parent following its children; and a lane queued
+ * for its merge turn. A merge place that no longer stands (its holder dead
+ * or past its ceiling, its turn come and gone) doesn't count, so a stale row
+ * never keeps work from recovery. A review_first task whose PRs were all
+ * closed unmerged waits for a person: they move it back to todo when it
+ * should be done again, and the sweep never does it for them. One whose run
+ * died before it opened a PR is abandoned and recovers like any other.
+ *
+ * Each goes to the board's first todo stage as its agent's change, signed
+ * in the history, with a comment saying why. The move is guarded
+ * (strandedGuard), so a task claimed, moved or closed after it was found is
+ * left as it is. Run from the cron on the hour.
  */
 export async function sweepStranded(env: Env, changes: Changes, now = new Date()): Promise<string[]> {
   const db = env.DB;
@@ -109,21 +154,13 @@ export async function sweepStranded(env: Env, changes: Changes, now = new Date()
   /* From the active stages, few, into each board's tasks by its index (board_id, stage_id). */
   const { results } = await db
     .prepare(
-      `SELECT t.id, s.name AS stage,
-              (SELECT a.user_id FROM task_assignees a JOIN users u ON u.id = a.user_id
-                WHERE a.task_id = t.id AND u.kind = 'agent' ORDER BY a.user_id LIMIT 1) AS agent_id
+      `SELECT t.id, t.updated_at, s.name AS stage, ${AGENT_OF} AS agent_id
          FROM stages s CROSS JOIN tasks t ON t.board_id = s.board_id AND t.stage_id = s.id
-        WHERE s.category = 'active' AND t.deleted_at IS NULL AND t.completed_at IS NULL AND t.updated_at < ?1
-          AND EXISTS (SELECT 1 FROM task_assignees a JOIN users u ON u.id = a.user_id WHERE a.task_id = t.id AND u.kind = 'agent')
-          AND NOT EXISTS (SELECT 1 FROM task_assignees a JOIN users u ON u.id = a.user_id WHERE a.task_id = t.id AND u.kind = 'person')
-          AND NOT EXISTS (SELECT 1 FROM task_claims c WHERE c.task_id = t.id AND c.claimed_until > ?1)
-          AND NOT EXISTS (SELECT 1 FROM merge_turns m WHERE m.task_id = t.id)
-          AND NOT EXISTS (SELECT 1 FROM tasks k JOIN stages ks ON ks.id = k.stage_id
-                           WHERE k.parent_id = t.id AND k.deleted_at IS NULL AND ks.category IN ('active', 'blocked'))
+        WHERE ${STRANDED}
         LIMIT ?2`,
     )
     .bind(quiet, STRANDED_BATCH)
-    .all<{ id: string; stage: string; agent_id: string }>();
+    .all<{ id: string; updated_at: string; stage: string; agent_id: string }>();
   const moved: string[] = [];
   for (const row of results) {
     const viewer = await principal(db, row.agent_id);
@@ -138,7 +175,7 @@ export async function sweepStranded(env: Env, changes: Changes, now = new Date()
       `From ${todo.name}, the next run picks it up.`;
     const say = new Request("https://copland.invalid/", { method: "POST", body: JSON.stringify({ text }) });
     try {
-      await asVia(via, () => patchTask(move, env, viewer, row.id, changes));
+      await asVia(via, () => patchTask(move, env, viewer, row.id, changes, strandedGuard(db, row.id, row.updated_at, quiet)));
       await asVia(via, () => postComment(say, env, viewer, row.id, changes));
       moved.push(task.key);
     } catch (error) {
