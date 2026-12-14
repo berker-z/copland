@@ -223,8 +223,21 @@ export async function deleteMergeLock(request: Request, env: Env, viewer: Viewer
   const { task, board } = await taskFor(env, viewer, id, "editor");
   const body = await readJson(request).catch(() => ({}));
   const repo = await repoOf(db, board.id, body);
-  const gone = await db.prepare(`DELETE FROM merge_turns WHERE repo = ?1 AND task_id = ?2`).bind(repo, task.id).run();
+  /* A run's secret lets go only of its own run's place (COPL-290): one its run holds, or the place of a
+     task its run has claimed. The token or the app, a person's override, lets go of the task's place. */
+  const own = viewer.access?.runId ?? null;
+  const gone = await db
+    .prepare(
+      `DELETE FROM merge_turns WHERE repo = ?1 AND task_id = ?2
+          AND (?3 IS NULL OR run_id = ?3
+               OR EXISTS (SELECT 1 FROM task_claims c JOIN runs r ON r.id = c.run_id WHERE c.task_id = ?2 AND c.run_id = ?3 AND ${LIVE_CLAIM}))`,
+    )
+    .bind(repo, task.id, own)
+    .run();
   const released = (gone.meta.changes ?? 0) > 0;
+  if (!released && own && (await db.prepare(`SELECT 1 FROM merge_turns WHERE repo = ?1 AND task_id = ?2`).bind(repo, task.id).first())) {
+    throw conflict(`${task.key}: its place for the merge lock is another run's; let it go with the run that holds ${task.key}`, "not_claimed");
+  }
   const { line, touched } = await tidy(db, repo);
   await announce(db, changes, released ? [...touched, { taskId: task.id, boardId: board.id } as Turn] : touched);
   return json({ released, lock: lockOf(repo, line, await seenBoards(db, viewer, line)) });

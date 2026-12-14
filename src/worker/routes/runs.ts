@@ -50,7 +50,12 @@
    A story is a lane (COPL-235): the run that claims a story does its tasks,
    claiming them one at a time beside the story, so one run holds several
    claims. While a run holds a live claim on an open story, any other run
-   claiming one of its tasks is refused with `lane`. When the lane run
+   claiming one of its tasks is refused with `lane`, and the other way
+   round: while another run holds one of its open tasks, claiming the story
+   is refused with `lane` too (COPL-289). Both are checked in the claim's
+   own batch (laneGuardStatement, repo/runs.ts), so two runs taking a story
+   and its task at once can't both win; a new parent or level on a task
+   (routes/tasks.ts patchTask) carries the same guard. When the lane run
    dies, deadRuns.ts puts back what it held as for any run: the task it was
    on and the story go to todo, and the tasks it closed stay closed. Claiming
    again a task this run already holds, with nothing else to do, only
@@ -118,7 +123,16 @@ import type { Changes } from "../live";
 import { boardAudience, bumped, bumpStatement, taskChange, versionOf } from "../repo/boards";
 import { hostIsOn } from "./hosts";
 import { releaseRunLocks } from "./mergeLock";
-import { claimUntil, correctSweptStatement, finishRunStatements, findRun, interactiveRun, LIVE_CLAIM, recordUsageStatement } from "../repo/runs";
+import {
+  claimUntil,
+  correctSweptStatement,
+  finishRunStatements,
+  findRun,
+  interactiveRun,
+  laneGuardStatement,
+  LIVE_CLAIM,
+  recordUsageStatement,
+} from "../repo/runs";
 import { bottomRank, eventStatement, findTask, listStages } from "../repo/tasks";
 import { enterRun, mint, RUN_PREFIX } from "../tokens";
 import { followStatements, requireAssignable, taskFor, taskIdOf, written } from "./tasks";
@@ -256,31 +270,38 @@ export async function postRun(request: Request, env: Env, viewer: Viewer, change
     throw badRequest(`\`account_cap\` must be a whole number from 1 to ${ACCOUNT_CAP_MAX}`);
   }
   if (cap !== null && account === null) throw badRequest("`account_cap` caps an `account`; send the account with it");
-  /* An agent runs only on the box its owner turned on (COPL-263); a launcher that names none is too old to say. */
-  if (viewer.agent && !(await hostIsOn(env.DB, viewer.user.id, host))) {
-    throw conflict(
-      host
-        ? `${host} is off for @${viewer.user.handle}: its owner turns on the box that runs it, on /wired`
-        : `@${viewer.user.handle} runs only on the box its owner turned on, and this launcher named none: update it`,
-      "host_off" satisfies RunStartRefusal,
-    );
-  }
   const { secret, hash } = await mint(RUN_PREFIX);
   const id = crypto.randomUUID();
   const live = new Date(Date.now() - RUN_LEASE_MS).toISOString();
   const owner = personOf(viewer);
-  /* The count and the insert are one statement, so two daemons racing for the last slot can't both get it. */
+  /* Admission is one statement (COPL-288): the account's count and, for an agent, whether the box it
+     names is on (COPL-263; a launcher that names none is too old to say), so two daemons racing for
+     the last slot can't both get it, and a box switched off while a start is on its way can't let a
+     run in that the switch's handoff ask (putAgentHost) missed. A run the switch comes after is one it asks. */
   const inserted = await env.DB.prepare(
     `INSERT INTO runs (id, user_id, token_id, token_hash, client, host, account)
      SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
-      WHERE ?8 IS NULL OR (SELECT count(*) FROM ${accountRuns(7, 9, 10)}) < ?8`,
+      WHERE (?11 = 0 OR EXISTS (SELECT 1 FROM agent_hosts WHERE user_id = ?2 AND hostname = ?6 AND enabled = 1))
+        AND (?8 IS NULL OR (SELECT count(*) FROM ${accountRuns(7, 9, 10)}) < ?8)`,
   )
-    .bind(id, viewer.user.id, access.tokenId, hash, client, host, account, cap, live, owner)
+    .bind(id, viewer.user.id, access.tokenId, hash, client, host, account, cap, live, owner, viewer.agent ? 1 : 0)
     .run();
   if (!inserted.meta.changes) {
+    const hostOff = (): never => {
+      throw conflict(
+        host
+          ? `${host} is off for @${viewer.user.handle}: its owner turns on the box that runs it, on /wired`
+          : `@${viewer.user.handle} runs only on the box its owner turned on, and this launcher named none: update it`,
+        "host_off" satisfies RunStartRefusal,
+      );
+    };
+    /* Which of the two refused it, read after: the box first, as before (COPL-263). */
+    if (viewer.agent && !(await hostIsOn(env.DB, viewer.user.id, host))) hostOff();
     const { results } = await env.DB.prepare(`SELECT r.host FROM ${accountRuns(1, 2, 3)}`)
       .bind(account, live, owner)
       .all<{ host: string | null }>();
+    /* Neither stands any more (the box came back on, or a slot freed): it was the box, if an agent's. */
+    if (viewer.agent && (cap === null || results.length < cap)) hostOff();
     const hosts = [...new Set(results.map((r) => r.host ?? "a host it didn't name"))];
     throw conflict(
       `${results.length} run${results.length === 1 ? "" : "s"} going on account ${shortAccount(account!)} (${hosts.join(", ") || "none named"}), at its cap of ${cap}; start it once one ends`,
@@ -295,10 +316,16 @@ export async function postRun(request: Request, env: Env, viewer: Viewer, change
   return json({ run: shown, secret } satisfies StartedRun, { status: 201 });
 }
 
-/** A run of the viewer's own, or a 404: nobody else's runs are reachable here. */
+/**
+ * A run of the viewer's own, or a 404: nobody else's runs are reachable
+ * here, and through a run's secret no run but that one (COPL-290), so a
+ * run can't finish or speak for another run of its principal. The token
+ * that starts runs (the launcher) reaches all of the principal's.
+ */
 async function ownRun(db: D1Database, viewer: Viewer, id: string) {
+  const own = viewer.access?.runId;
   const run = await findRun(db, id);
-  if (!run || run.userId !== viewer.user.id) throw notFound("No such run");
+  if (!run || run.userId !== viewer.user.id || (own && run.id !== own)) throw notFound("No such run");
   return run;
 }
 
@@ -510,6 +537,43 @@ const heldBy = (c: ClaimRow) =>
     ? `@${c.handle}'s interactive session${c.client ? ` in ${clientLabel(c.client)}` : ""} (run ${shortRunId(c.run_id)}), until ${c.claimed_until}`
     : `@${c.handle}'s run ${shortRunId(c.run_id)}, until ${c.claimed_until}`;
 
+/**
+ * Why this run's claim on the task would split a lane (COPL-235, COPL-289),
+ * or null: its open story is held by another run, or it is an open story
+ * one of whose open tasks another run holds. Live claims only, so a lapsed
+ * claim or an ended run never stands in the way. Read from the database as
+ * it is now, the task's parent and level included, so it serves as the
+ * reason after the batch's guard (laneGuardStatement) refused one.
+ */
+async function laneSplit(db: D1Database, boardKey: string, task: { id: string; key: string }, runId: string | null): Promise<string | null> {
+  const lane = await db
+    .prepare(
+      `SELECT p.number, c.run_id, c.user_id, c.claimed_until, u.handle, r.kind, r.client, 1 AS live
+         FROM tasks k JOIN tasks p ON p.id = k.parent_id
+         JOIN task_claims c ON c.task_id = p.id JOIN runs r ON r.id = c.run_id JOIN users u ON u.id = c.user_id
+        WHERE k.id = ?1 AND p.level = 'story' AND p.deleted_at IS NULL AND p.completed_at IS NULL AND ${LIVE_CLAIM}
+          AND c.run_id IS NOT ?2`,
+    )
+    .bind(task.id, runId)
+    .first<ClaimRow & { number: number }>();
+  if (lane) return `${task.key} is part of story ${boardKey}-${lane.number}, which ${heldBy(lane)} holds as a lane; its tasks are that run's`;
+  const child = await db
+    .prepare(
+      `SELECT k.number, c.run_id, c.user_id, c.claimed_until, u.handle, r.kind, r.client, 1 AS live
+         FROM tasks s JOIN tasks k ON k.parent_id = s.id
+         JOIN task_claims c ON c.task_id = k.id JOIN runs r ON r.id = c.run_id JOIN users u ON u.id = c.user_id
+        WHERE s.id = ?1 AND s.level = 'story' AND s.deleted_at IS NULL AND s.completed_at IS NULL
+          AND k.deleted_at IS NULL AND k.completed_at IS NULL AND ${LIVE_CLAIM} AND c.run_id IS NOT ?2
+        ORDER BY k.number LIMIT 1`,
+    )
+    .bind(task.id, runId)
+    .first<ClaimRow & { number: number }>();
+  if (child) {
+    return `${task.key} is a story, and its task ${boardKey}-${child.number} is claimed by ${heldBy(child)}; a story's tasks are its lane's, so take the story once that claim ends`;
+  }
+  return null;
+}
+
 /** POST /api/tasks/:id/claim. See the header for every rule. */
 export async function postClaim(env: Env, viewer: Viewer, id: string, changes: Changes): Promise<Response> {
   const db = env.DB;
@@ -565,19 +629,8 @@ export async function postClaim(env: Env, viewer: Viewer, id: string, changes: C
     );
   }
   /* A story's tasks are done by the run that holds the story, its lane, and nobody else while it does. */
-  if (task.parentId) {
-    const lane = await db
-      .prepare(
-        `SELECT p.number, c.run_id, c.user_id, c.claimed_until, u.handle, r.kind, r.client, 1 AS live
-           FROM tasks p JOIN task_claims c ON c.task_id = p.id JOIN runs r ON r.id = c.run_id JOIN users u ON u.id = c.user_id
-          WHERE p.id = ?1 AND p.level = 'story' AND p.deleted_at IS NULL AND p.completed_at IS NULL AND ${LIVE_CLAIM}`,
-      )
-      .bind(task.parentId)
-      .first<ClaimRow & { number: number }>();
-    if (lane && lane.run_id !== runId) {
-      throw refused(`${task.key} is part of story ${board.key}-${lane.number}, which ${heldBy(lane)} holds as a lane; its tasks are that run's`, "lane");
-    }
-  }
+  const split = await laneSplit(db, board.key, task, runId ?? null);
+  if (split) throw refused(split, "lane");
   const existing = await currentClaim(db, task.id);
   if (existing?.live && existing.run_id !== runId) throw refused(`${task.key} is already claimed by ${heldBy(existing)}`, "claimed");
 
@@ -645,12 +698,17 @@ export async function postClaim(env: Env, viewer: Viewer, id: string, changes: C
         : []),
       ...(news ? [eventStatement(db, { boardId: board.id, taskId: task.id, actorId: me, kind: "task.claimed", before, after })] : []),
       ...follow.statements,
+      /* The lane's guard (COPL-289): the read above is a courtesy; this is the check, at the write,
+         so a story and its task claimed at once by two runs, either way round, can't both stand. */
+      laneGuardStatement(db, task.id),
     ];
     if (news) version = await bumped(db, board.id, statements);
     else await db.batch(statements);
   } catch (error) {
     const held = await currentClaim(db, task.id);
     if (held?.live && held.run_id !== runId) throw refused(`${task.key} was just claimed by ${heldBy(held)}`, "claimed");
+    const split = await laneSplit(db, board.key, task, runId ?? null);
+    if (split) throw refused(split, "lane");
     throw error;
   }
 
@@ -663,23 +721,28 @@ export async function postClaim(env: Env, viewer: Viewer, id: string, changes: C
 
 /**
  * DELETE /api/tasks/:id/claim: let it go. The claim must be the viewer's
- * own (any credential of the principal that claimed it); the task keeps its
- * stage and its assignees, only the claim ends.
+ * own: through a run's secret, that run's own claim and no other run's
+ * (COPL-290), so one run of a principal never lets go of what another of
+ * its runs holds; through the principal's token or the app, any claim of
+ * the principal's, which is how a person or the launcher steps in. The task
+ * keeps its stage and its assignees, only the claim ends.
  */
 export async function deleteClaim(env: Env, viewer: Viewer, id: string, changes: Changes): Promise<Response> {
   const db = env.DB;
   const { task, board } = await taskFor(env, viewer, id, "editor");
+  const own = viewer.access?.runId ?? null;
+  const mine = `task_id = ?2 AND user_id = ?3 AND (?4 IS NULL OR run_id = ?4)`;
   const [bump, result] = await db.batch([
     /* Bumped only when there is a claim to let go, so a refusal leaves no gap in the board's versions. */
     db
-      .prepare(
-        `UPDATE boards SET version = version + 1
-          WHERE id = ?1 AND EXISTS (SELECT 1 FROM task_claims WHERE task_id = ?2 AND user_id = ?3) RETURNING version`,
-      )
-      .bind(board.id, task.id, viewer.user.id),
-    db.prepare(`DELETE FROM task_claims WHERE task_id = ?1 AND user_id = ?2`).bind(task.id, viewer.user.id),
+      .prepare(`UPDATE boards SET version = version + 1 WHERE id = ?1 AND EXISTS (SELECT 1 FROM task_claims WHERE ${mine}) RETURNING version`)
+      .bind(board.id, task.id, viewer.user.id, own),
+    /* ?1 unused, so both statements read the same numbers. */
+    db.prepare(`DELETE FROM task_claims WHERE ?1 IS NOT NULL AND ${mine}`).bind(board.id, task.id, viewer.user.id, own),
   ]);
-  if (result.meta.changes === 0) throw notFound(`You hold no claim on ${task.key}`);
+  if (result.meta.changes === 0) {
+    throw notFound(own ? `This run holds no claim on ${task.key}; a claim is let go by the run that holds it` : `You hold no claim on ${task.key}`);
+  }
   changes.board(await boardAudience(db, board.id), await taskChange(db, board.id, versionOf(bump), [task.id]));
   return json(await findTask(db, task.id));
 }
@@ -789,11 +852,13 @@ export async function postMessageClaim(env: Env, viewer: Viewer, id: string, cha
 export async function deleteMessageClaim(env: Env, viewer: Viewer, id: string, changes: Changes): Promise<Response> {
   const db = env.DB;
   const message = await ownMessage(db, viewer, id);
+  /* A run's secret lets go only of its own run's claim (COPL-290), as with a task's. */
+  const own = viewer.access?.runId ?? null;
   const result = await db
-    .prepare(`DELETE FROM message_claims WHERE message_id = ?1 AND user_id = ?2`)
-    .bind(message.id, viewer.user.id)
+    .prepare(`DELETE FROM message_claims WHERE message_id = ?1 AND user_id = ?2 AND (?3 IS NULL OR run_id = ?3)`)
+    .bind(message.id, viewer.user.id, own)
     .run();
-  if (result.meta.changes === 0) throw notFound("You hold no claim on that message");
+  if (result.meta.changes === 0) throw notFound(own ? "This run holds no claim on that message" : "You hold no claim on that message");
   changes.notify([viewer.user.id], "inbox");
   return json({ messageId: message.id, claim: null });
 }

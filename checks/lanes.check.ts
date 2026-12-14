@@ -180,6 +180,120 @@ startRun("r6");
 t("a run that doesn't hold the story waits as ever", (await claim("r6", "n")) === "409 waiting");
 t("so does an interactive session", (await claim(undefined as unknown as string, "n")) === "409 waiting");
 
+/* A lane is one run, whichever comes first, checked at the write (COPL-289). */
+db.exec(`
+  INSERT INTO tasks (id, board_id, number, title, stage_id, rank, level, parent_id, created_by) VALUES
+    ('s3', 'b1', 20, 'child first', 'todo', 20, 'story', NULL, 'sam'),
+    ('k1', 'b1', 21, 'claimed alone', 'todo', 21, 'task', 's3', 'sam'),
+    ('k2', 'b1', 22, 'its sibling', 'todo', 22, 'task', 's3', 'sam'),
+    ('s4', 'b1', 23, 'raced story first', 'todo', 23, 'story', NULL, 'sam'),
+    ('k4', 'b1', 24, 'its task', 'todo', 24, 'task', 's4', 'sam'),
+    ('s5', 'b1', 25, 'raced child first', 'todo', 25, 'story', NULL, 'sam'),
+    ('k5', 'b1', 26, 'its task', 'todo', 26, 'task', 's5', 'sam'),
+    ('s6', 'b1', 27, 'replanned', 'todo', 27, 'story', NULL, 'sam'),
+    ('l6', 'b1', 28, 'loose, to move under s6', 'todo', 28, 'task', NULL, 'sam'),
+    ('t7', 'b1', 29, 'becomes a story', 'todo', 29, 'task', NULL, 'sam'),
+    ('k7', 'b1', 30, 'its child', 'todo', 30, 'task', 't7', 'sam'),
+    ('s8', 'b1', 31, 'two independent', 'todo', 31, 'story', NULL, 'sam'),
+    ('k8a', 'b1', 32, 'one', 'todo', 32, 'task', 's8', 'sam'),
+    ('k8b', 'b1', 33, 'two', 'todo', 33, 'task', 's8', 'sam');
+  INSERT INTO task_assignees (task_id, user_id) VALUES
+    ('k1', 'dev'), ('k2', 'dev'), ('s4', 'dev'), ('k4', 'dev'), ('s5', 'dev'), ('k5', 'dev'),
+    ('s6', 'dev'), ('l6', 'dev'), ('t7', 'dev'), ('k7', 'dev'), ('k8a', 'dev'), ('k8b', 'dev');
+`);
+for (const id of ["r7", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "r16", "r17", "r18"]) startRun(id);
+const holder = (task: string) => (db.prepare(`SELECT run_id FROM task_claims WHERE task_id = ?`).get(task) as { run_id: string } | undefined)?.run_id ?? null;
+const trace = (task: string) =>
+  JSON.stringify({
+    stage: stage(task),
+    assignees: db.prepare(`SELECT user_id FROM task_assignees WHERE task_id = ? ORDER BY user_id`).all(task),
+    events: (db.prepare(`SELECT count(*) AS n FROM events WHERE task_id = ?`).get(task) as { n: number }).n,
+    version: (db.prepare(`SELECT version FROM boards WHERE id = 'b1'`).get() as { version: number }).version,
+    claim: holder(task),
+  });
+
+/* Child first. */
+t("a story's task is claimed on its own while no lane holds the story", (await claim("r7", "k1")) === "ok");
+const untouched = trace("s3");
+t("another run is then refused the story, with lane", (await claim("r8", "s3")) === "409 lane");
+t("and the refused claim assigned, moved and logged nothing", trace("s3") === untouched);
+t("the run holding the task may take its story", (await claim("r7", "s3")) === "ok");
+t("and the story's other tasks beside it", (await claim("r7", "k2")) === "ok" && holder("k1") === "r7" && holder("k2") === "r7");
+db.prepare(`UPDATE task_claims SET claimed_until = '2026-01-01T00:00:00.000Z' WHERE run_id = 'r7'`).run();
+t("an expired claim doesn't keep a lane: another run takes the story", (await claim("r8", "s3")) === "ok");
+db.prepare(`UPDATE runs SET status = 'completed' WHERE id = 'r8'`).run();
+t("nor does an ended run's: another run takes a task of the story", (await claim("r9", "k1")) === "ok");
+
+/* Two independent tasks of a story nobody holds, by two runs. */
+t("two runs may each hold a task of a story nobody holds", (await claim("r10", "k8a")) === "ok" && (await claim("r11", "k8b")) === "ok");
+t("and then neither of them, nor a third, may take the story", (await claim("r10", "s8")) === "409 lane" && (await claim("r12", "s8")) === "409 lane");
+
+/* Interleaved: `before` runs another request's whole write just before this one's claim batch. */
+const interleaved = (before: () => Promise<unknown>) => {
+  const base = d1(db);
+  let fired = false;
+  return {
+    DB: {
+      prepare: (sql: string) => base.prepare(sql),
+      batch: async (stmts: Array<{ sql: string }>) => {
+        if (!fired && stmts.some((s) => /INSERT INTO task_claims/.test(s.sql))) {
+          fired = true;
+          await before();
+        }
+        return base.batch(stmts as unknown as D1PreparedStatement[]);
+      },
+    },
+    LIVE,
+  } as unknown as typeof env;
+};
+const claimIn = async (e: typeof env, runId: string, task: string) => {
+  try {
+    const viewer = as(runId);
+    await asAccess(viewer.access!, () => postClaim(e, viewer, task, new Changes()));
+    return "ok";
+  } catch (error) {
+    const err = error as { status?: number; code?: string };
+    return `${err.status} ${err.code}`;
+  }
+};
+let inner = "";
+const storyRaced = await claimIn(interleaved(async () => (inner = await claim("r13", "k4"))), "r12", "s4");
+t("a task claimed between a story's read and its write: the task's claim stands", inner === "ok" && holder("k4") === "r13");
+t("and the story's is refused with lane, holding nothing", storyRaced === "409 lane" && holder("s4") === null);
+const before5 = trace("k5");
+let afterStory = "";
+const childRaced = await claimIn(interleaved(async () => {
+  inner = await claim("r14", "s5");
+  afterStory = trace("k5");
+}), "r15", "k5");
+t("a story claimed between its task's read and its write: the story's claim stands", inner === "ok" && holder("s5") === "r14");
+t("and the task's is refused with lane, changing nothing", childRaced === "409 lane" && trace("k5") === afterStory && JSON.parse(before5).events === JSON.parse(afterStory).events);
+
+/* Planning edits keep the invariant at the write. */
+const patch = async (runId: string, task: string, body: unknown) => {
+  try {
+    const viewer = as(runId);
+    await asAccess(viewer.access!, () =>
+      patchTask(new Request("https://x.test/", { method: "PATCH", body: JSON.stringify(body) }), env, viewer, task, new Changes()),
+    );
+    return "ok";
+  } catch (error) {
+    const err = error as { status?: number; code?: string };
+    return `${err.status} ${err.code}`;
+  }
+};
+await claim("r16", "s6");
+await claim("r17", "l6");
+const parentOf = (task: string) => (db.prepare(`SELECT parent_id FROM tasks WHERE id = ?`).get(task) as { parent_id: string | null }).parent_id;
+t("a task one run holds can't be put under a story another run holds", (await patch("r16", "l6", { parentId: "s6" })) === "409 lane" && parentOf("l6") === null);
+await claim("r18", "t7");
+await claim("r9", "k7");
+const level = (task: string) => (db.prepare(`SELECT level FROM tasks WHERE id = ?`).get(task) as { level: string }).level;
+t("nor can a held task whose child another run holds become a story", (await patch("r18", "t7", { level: "story" })) === "409 lane" && level("t7") === "task");
+t("other edits to the same tasks go through", (await patch("r18", "t7", { title: "renamed" })) === "ok" && (await patch("r17", "l6", { title: "renamed" })) === "ok");
+db.prepare(`UPDATE runs SET status = 'completed' WHERE id = 'r17'`).run();
+t("once the task's claim ends it can be moved under the story", (await patch("r16", "l6", { parentId: "s6" })) === "ok" && parentOf("l6") === "s6");
+
 let failed = 0;
 for (const [name, pass] of cases) {
   if (!pass) failed++;

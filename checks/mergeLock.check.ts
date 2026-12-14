@@ -194,6 +194,53 @@ t("letting go of what it holds", typeof none !== "string" && none.released);
 const again = await release("rg", "lone", { repo: "sam/site" });
 t("letting go of nothing says so", typeof again !== "string" && !again.released);
 
+/* Letting go is the holding run's (COPL-290): a run's secret never releases another run's claim, place or run,
+   even of the same agent; the agent's token (its launcher) and the person still may. */
+const { deleteClaim, getRun } = await import("../src/worker/routes/runs.ts");
+db.exec(`
+  INSERT INTO tasks (id, board_id, number, title, stage_id, rank, level, created_by) VALUES ('t9', 'b1', 9, 'let go', 'todo', 9, 'task', 'sam');
+  INSERT INTO task_assignees (task_id, user_id) VALUES ('t9', 'dev');
+`);
+for (const r of ["rj", "rk"]) startRun(r);
+const launcher: Viewer = { ...as("rj"), access: { tokenId: "tk", kind: "personal", scope: "write", via: "box" } };
+const readOnly: Viewer = { ...as("rj"), access: { tokenId: "tk", kind: "personal", scope: "read", via: "box" } };
+const samApp: Viewer = { user: sam };
+const holderOf = (task: string) => (db.prepare(`SELECT run_id FROM task_claims WHERE task_id = ?`).get(task) as { run_id: string } | undefined)?.run_id ?? null;
+const version = () => (db.prepare(`SELECT version FROM boards WHERE id = 'b1'`).get() as { version: number }).version;
+const letGo = (viewer: Viewer, task: string) => call((ch) => deleteClaim(env, viewer, task, ch));
+await claim("rj", "t9");
+const v0 = version();
+t("another run of the same agent can't release a run's claim", (await letGo(as("rk"), "t9")) === "404" && holderOf("t9") === "rj");
+t("and the refusal leaves the board's version as it was", version() === v0);
+t("nor can someone else who isn't its principal", (await letGo(samApp, "t9")) === "404" && holderOf("t9") === "rj");
+t("a read-only token is refused before the route", (() => {
+  try {
+    requireWriteScope(readOnly, "DELETE");
+    return false;
+  } catch (error) {
+    return (error as { status?: number }).status === 403;
+  }
+})());
+t("the run releases its own claim", typeof (await letGo(as("rj"), "t9")) !== "string" && holderOf("t9") === null && version() === v0 + 1);
+await claim("rj", "t9");
+t("the agent's own token, as its launcher, may step in", typeof (await letGo(launcher, "t9")) !== "string" && holderOf("t9") === null);
+
+/* A place for the merge lock, the same way. */
+await claim("rj", "t9");
+t("the run queues for the lock", took(await take("rj", "t9")) === "queued 1");
+const placeOf = () => !!db.prepare(`SELECT 1 FROM merge_turns WHERE task_id = 't9'`).get();
+t("another run of the agent can't let go of its place", (await release("rk", "t9")) === "409 not_claimed" && placeOf());
+const own = await release("rj", "t9");
+t("the run holding the task lets go of it", typeof own !== "string" && own.released && !placeOf());
+await take("rj", "t9");
+const byLauncher = await call<{ released: boolean }>((ch) => deleteMergeLock(body({}), env, launcher, "t9", ch));
+t("the agent's token may let go of it too", typeof byLauncher !== "string" && byLauncher.released && !placeOf());
+
+/* And a run itself: another run's secret can neither read nor finish it. */
+t("another run can't read a run", (await call(() => getRun(env, as("rk"), "rj"))) === "404");
+t("nor finish it", (await call((ch) => postRunFinish(body({ status: "failed" }), env, as("rk"), "rj", ch))) === "404" && holderOf("t9") === "rj");
+t("its launcher can", typeof (await call((ch) => postRunFinish(body({ status: "completed" }), env, launcher, "rj", ch))) !== "string" && holderOf("t9") === null);
+
 /* Through /mcp, as a client calls it: initialize, tools/list, then merge_lock with a write run and a read-only token. */
 const mcpApi = (viewer: Viewer): ApiCall => async <T>(method: string, path: string, b?: unknown): Promise<T> => {
   try {

@@ -154,6 +154,102 @@ t("an agent's own token can't reach it through the route either", (() => {
   }
 })());
 
+/* The switch and a start interleaved (COPL-288). D1 runs one statement at a time, so a start and a
+   switch interleave between statements: `before` runs another request's whole write right before the
+   first statement matching `at` of the request under test, the way the Worker would serve them. */
+const interleaved = (at: RegExp, before: () => Promise<unknown>) => {
+  const base = d1(db);
+  let fired = false;
+  const cut = async () => {
+    if (fired) return;
+    fired = true;
+    await before();
+  };
+  type S = ReturnType<D1Database["prepare"]> & { sql: string };
+  const wrap = (s: S): S =>
+    ({
+      ...s,
+      bind: (...a: unknown[]) => wrap(s.bind(...a) as S),
+      run: async () => (at.test(s.sql) && (await cut()), s.run()),
+      first: async () => (at.test(s.sql) && (await cut()), s.first()),
+    }) as S;
+  return {
+    DB: {
+      prepare: (sql: string) => wrap(base.prepare(sql) as S),
+      batch: async (stmts: S[]) => (stmts.some((s) => at.test(s.sql)) && (await cut()), base.batch(stmts)),
+    },
+    LIVE,
+  } as unknown as typeof env;
+};
+const startIn = (e: typeof env, viewer: Viewer, host: string, extra: Record<string, unknown> = {}) =>
+  answer(() =>
+    postRun(new Request("http://x/api/runs", { method: "POST", body: JSON.stringify({ client: "claude", host, ...extra }) }), e, viewer, new Changes()),
+  );
+const runsOf = (agent: string) => (db.prepare(`SELECT count(*) AS n FROM runs WHERE user_id = ?`).get(agent) as { n: number }).n;
+const runRow = (id: string) =>
+  db.prepare(`SELECT host, handoff_asked_at, stop_at FROM runs WHERE id = ?`).get(id) as { host: string; handoff_asked_at: string | null; stop_at: string | null };
+
+await flip(sam, "dev", "laptop", true);
+let before = runsOf("dev");
+const offFirst = await startIn(interleaved(/INSERT INTO runs/, () => flip(sam, "dev", "laptop", false)), dev, "laptop");
+t("a box switched off just before a start's insert refuses it, host_off", offFirst.code === "host_off");
+t("and no run was made", runsOf("dev") === before);
+
+await flip(sam, "dev", "laptop", true);
+before = runsOf("dev");
+const otherOn = await startIn(interleaved(/INSERT INTO runs/, () => flip(sam, "dev", "server", true)), dev, "laptop");
+t("so does another box turned on just before it, which turns this one off", otherOn.code === "host_off" && runsOf("dev") === before && ons("dev") === "server");
+
+await flip(sam, "dev", "laptop", true);
+const capped = await startIn(interleaved(/INSERT INTO runs/, () => flip(sam, "dev", "laptop", false)), dev, "laptop", {
+  account: "claude-code:aa", account_cap: 5,
+});
+t("with an account cap and a free slot it is still host_off, not account_full", capped.code === "host_off");
+await flip(sam, "dev", "laptop", true);
+const one = await startIn(env, dev, "laptop", { account: "claude-code:bb", account_cap: 1 });
+const full = await startIn(env, dev, "laptop", { account: "claude-code:bb", account_cap: 1 });
+t("a full account on a box that is on is account_full as before", one.status === 201 && full.code === "account_full");
+const fullAndOff = await startIn(interleaved(/INSERT INTO runs/, () => flip(sam, "dev", "laptop", false)), dev, "laptop", {
+  account: "claude-code:bb", account_cap: 1,
+});
+t("full and switched off on the way is host_off: the box comes first", fullAndOff.code === "host_off");
+await flip(sam, "dev", "laptop", true);
+const backOn = await startIn(interleaved(/INSERT INTO runs/, async () => {
+  await flip(sam, "dev", "laptop", false);
+  await flip(sam, "dev", "laptop", true);
+}), dev, "laptop", { account: "claude-code:cc", account_cap: 1 });
+t("off and back on before the insert lets it in: the insert reads the switch as it is", backOn.status === 201);
+
+/* Admission first: the switch that follows asks the new run to hand off, even mid-request. */
+const admitted = await startIn(env, dev, "laptop");
+const asked = await flip(sam, "dev", "laptop", false);
+const admittedId = (admitted.body as { run: { id: string } }).run.id;
+t(
+  "a run admitted before the switch is asked to hand off by it",
+  admitted.status === 201 && (asked.body as { askedToHandOff: number }).askedToHandOff >= 1 && runRow(admittedId).handoff_asked_at !== null,
+);
+await flip(sam, "dev", "laptop", true);
+let slipped: Answer | null = null;
+const switched = await answer(() =>
+  putAgentHost(
+    new Request("http://x/", { method: "PUT", body: JSON.stringify({ on: false }) }),
+    interleaved(/UPDATE runs SET handoff_asked_at/, async () => {
+      slipped = await startIn(env, dev, "laptop");
+    }),
+    sam,
+    "dev",
+    "laptop",
+    new Changes(),
+  ),
+);
+const slippedId = (slipped as Answer | null)?.body as { run: { id: string } } | undefined;
+t(
+  "a start admitted between the switch's read and its write is in the switch's ask",
+  switched.status === 200 && slippedId !== undefined && runRow(slippedId.run.id).handoff_asked_at !== null && runRow(slippedId.run.id).stop_at !== null,
+);
+t("and after the switch nothing more is admitted", (await start(dev, "laptop")).code === "host_off");
+await flip(sam, "dev", "laptop", true);
+
 /* The MCP's switch_box, routed as index.ts routes it. */
 const api = (viewer: Viewer): ApiCall => async <T>(method: string, path: string, body?: unknown): Promise<T> => {
   try {

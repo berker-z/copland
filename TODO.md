@@ -7,6 +7,23 @@ remote migrations, Worker). By hand: `npm run deploy`.
 
 ## Next session
 
+### Orchestration hardening (COPL-284)
+
+From an external review of `ec897c9`; stories 4 and 5 are parked in the
+board doc "orchestration hardening, later".
+
+- [x] A run's start reads its box's switch in its own insert (COPL-288,
+      part of COPL-285): a box switched off while a start is on its way
+      refuses it as `host_off`, and a run admitted first is in the switch's
+      handoff ask. `checks/boxSwitch.check.ts` interleaves the two.
+- [x] A lane is one run either way round, checked at the write (COPL-289):
+      a story is refused as `lane` while another run holds one of its
+      tasks, and a new parent or level that would split a lane is refused
+      too. `checks/lanes.check.ts` interleaves claims both ways.
+- [x] A run's secret lets go only of its own run's things (COPL-290): its
+      task and message claims, its merge-lock place, and its run (read,
+      steps, finish). The principal's token and the app still step in.
+
 ### Which box runs each agent (COPL-262)
 
 Daemons are too eager to leave running, so the switch moves from each
