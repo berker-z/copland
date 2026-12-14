@@ -237,10 +237,10 @@ pub fn prompt(
                 branch = ws.branch,
                 target = ws.target,
                 base = &ws.base[..ws.base.len().min(8)],
-                /* COPL-242: with PRs the tasks stack, each on the branch below (the guide's Stacks section). */
+                /* COPL-271: with PRs the story is one branch and lands as one PR (the guide's Stories section). */
                 each = if ws.pull_requests {
                     format!(
-                        "make its branch, the key lowercased (copl-12-short-title): the first task's from {target} as it is now (`git fetch`, `git switch -c <key>-<short-title> {target}`), each later one's from the branch of the task before it, and push it before you claim the next. One PR each, with `Fixes <its key>` in its body, its base the branch below (`gh pr create --base <branch below>`, {main} for the first); merge them bottom-up with merge commits as CI goes green, as the copland guide's Stacks section says. If a person set review_first on one, merge what is below it, open its PR, comment, and end your run there: the tasks above it wait for a later run of the story.",
+                        "do it on the story's one branch, named after the story, the key lowercased (copl-12-short-title): make it from {target} as it is now for the first task (`git fetch`, `git switch -c <story key>-<short-title> {target}`) and stay on it for the rest. Commit each task as one commit or more, every message naming the task's key, and push before you claim the next; a task opens no PR of its own. Once the last is pushed, open one PR for the story (`gh pr create --base {main}`) with `Fixes` for each of its tasks and for {task_key}, and merge it once, with a merge commit, as CI goes green, as the copland guide's Stories section says. If a person set review_first on any of them, open the story's PR, comment, and end your run there for a person to merge.",
                         target = ws.target,
                         main = ws.target.strip_prefix("origin/").unwrap_or(&ws.target),
                     )
@@ -2100,8 +2100,8 @@ mod tests {
         assert_eq!(built.unwrap(), "built\n");
     }
 
-    /// COPL-236, COPL-242: a lane is told to do its story's tasks in order, one PR each, stacked:
-    /// the first from main, each later one on the branch below, merged bottom-up; without PRs, each
+    /// COPL-236, COPL-271: a lane is told to do its story's tasks in order: with PRs on the story's
+    /// one branch, a commit or more each, landing as one PR that fixes them all; without PRs, each
     /// from main and fast-forwarded before the next. That its turn is its run, and that it handles
     /// its story's tasks' comments too. Its runtime is told it is a lane.
     #[test]
@@ -2128,13 +2128,15 @@ mod tests {
             "depends_on",
             "plan them first as the copland guide's Leading section says, assigned to yourself",
             "claim_task it",
-            "git switch -c <key>-<short-title> origin/main",
-            "each later one's from the branch of the task before it, and push it before you claim the next",
-            "`Fixes <its key>`",
-            "`gh pr create --base <branch below>`, main for the first",
-            "merge them bottom-up with merge commits",
-            "Stacks section",
-            "If a person set review_first on one",
+            "the story's one branch, named after the story",
+            "git switch -c <story key>-<short-title> origin/main",
+            "every message naming the task's key, and push before you claim the next",
+            "a task opens no PR of its own",
+            "`gh pr create --base main`",
+            "`Fixes` for each of its tasks and for COPL-227",
+            "merge it once, with a merge commit",
+            "Stories section",
+            "If a person set review_first on any of them",
             "Leave COPL-227 open",
             TURN,
             "This run handles only COPL-227 and its tasks: their comments and mentions",

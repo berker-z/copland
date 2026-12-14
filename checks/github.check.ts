@@ -39,6 +39,12 @@ t("closes: with a colon", eq(closedIn("COPL", "closes: copl-9"), [9]));
 t("resolved", eq(closedIn("COPL", "this resolved COPL-4 at last"), [4]));
 t("a plain mention closes nothing", eq(closedIn("COPL", "see COPL-73"), []));
 t("'prefixes' is not 'fixes'", eq(closedIn("COPL", "prefixes COPL-73"), []));
+/* A story's one PR (COPL-271) closes its cards and the story. */
+t("a keyword for each key", eq(closedIn("COPL", "Fixes COPL-271, fixes COPL-272, fixes COPL-270"), [271, 272, 270]));
+t("a list after one keyword", eq(closedIn("COPL", "Fixes COPL-271, COPL-272 and COPL-270."), [271, 272, 270]));
+t("an ampersand joins too", eq(closedIn("COPL", "closes COPL-1 & COPL-2"), [1, 2]));
+t("the list ends at the first thing that isn't a key", eq(closedIn("COPL", "Fixes COPL-1, see COPL-2 and COPL-3"), [1]));
+t("on separate lines", eq(closedIn("COPL", "Fixes COPL-1\nFixes COPL-2"), [1, 2]));
 
 /* A PR's references, strongest wins. */
 const refs = pullRefs("COPL", { branch: "copl-73-github", title: "COPL-73, COPL-74: hooks", body: "Fixes COPL-75\nsee COPL-76" });

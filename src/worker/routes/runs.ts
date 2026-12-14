@@ -84,6 +84,7 @@
    ========================================================================== */
 
 import { clientLabel } from "@/domain/clients";
+import { keysIn } from "@/domain/github";
 import { parseHostname } from "@/domain/hosts";
 import {
   ACCOUNT_CAP_MAX,
@@ -448,23 +449,26 @@ export async function postClaim(env: Env, viewer: Viewer, id: string, changes: C
   const { results: waiting } = await db
     .prepare(
       `SELECT t.number, t.parent_id,
-              EXISTS (SELECT 1 FROM task_code k WHERE k.task_id = t.id AND k.state IN ('open', 'draft')) AS pushed
+              (SELECT json_group_array(k.name) FROM task_code k WHERE k.task_id = t.id AND k.kind = 'branch' AND k.state = 'open') AS branches
          FROM task_dependencies d JOIN tasks t ON t.id = d.depends_on_id
         WHERE d.task_id = ?1 AND t.deleted_at IS NULL AND t.completed_at IS NULL ORDER BY t.number`,
     )
     .bind(task.id)
-    .all<{ number: number; parent_id: string | null; pushed: number }>();
-  /* Except in a stack (COPL-238): the supervised run holding the story may build its next task on
-     siblings whose work is pushed (an open PR or a branch) but not merged yet. */
-  if (waiting.length && kind === "supervised" && runId && task.parentId && waiting.every((w) => w.parent_id === task.parentId && w.pushed)) {
-    const holds = await db
+    .all<{ number: number; parent_id: string | null; branches: string }>();
+  /* Except in a lane (COPL-271): the supervised run holding the story may take its next card once
+     the cards it waits on, siblings, have commits pushed on the story's one branch (a branch named
+     with the story's key that names them in its commits, routes/github.ts onPush), not merged yet. */
+  if (waiting.length && kind === "supervised" && runId && task.parentId && waiting.every((w) => w.parent_id === task.parentId)) {
+    const story = await db
       .prepare(
-        `SELECT 1 FROM tasks p JOIN task_claims c ON c.task_id = p.id JOIN runs r ON r.id = c.run_id
+        `SELECT p.number FROM tasks p JOIN task_claims c ON c.task_id = p.id JOIN runs r ON r.id = c.run_id
           WHERE p.id = ?1 AND p.level = 'story' AND p.deleted_at IS NULL AND p.completed_at IS NULL AND c.run_id = ?2 AND ${LIVE_CLAIM}`,
       )
       .bind(task.parentId, runId)
-      .first();
-    if (holds) waiting.length = 0;
+      .first<{ number: number }>();
+    const onStory = (w: { branches: string }) =>
+      (JSON.parse(w.branches) as string[]).some((name) => keysIn(board.key, name).includes(story!.number));
+    if (story && waiting.every(onStory)) waiting.length = 0;
   }
   if (waiting.length) {
     const keys = waiting.map((w) => `${board.key}-${w.number}`).join(", ");

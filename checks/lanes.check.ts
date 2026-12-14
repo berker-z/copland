@@ -139,12 +139,12 @@ for (const id of ["r3", "r4"]) {
 t("a story whose lane dies three times in a row goes to blocked", stage("story") === "blocked");
 t("and so does the task all three were on", stage("b") === "blocked");
 
-/* A stack (COPL-238): the lane builds its next task on a sibling whose work is pushed, not merged. */
+/* One branch per story (COPL-271): the lane takes its next card once the card below has commits on the story's branch. */
 db.exec(`
   INSERT INTO board_repos (id, board_id, repo, connected_by, created_at) VALUES ('repo', 'b1', 'sam/b', 'sam', '2026-12-14T00:00:00Z');
   INSERT INTO tasks (id, board_id, number, title, stage_id, rank, level, parent_id, created_by) VALUES
-    ('st', 'b1', 10, 'a stack', 'todo', 9, 'story', NULL, 'sam'),
-    ('p', 'b1', 11, 'bottom', 'todo', 10, 'task', 'st', 'sam'),
+    ('st', 'b1', 10, 'a lane', 'todo', 9, 'story', NULL, 'sam'),
+    ('p', 'b1', 11, 'first card', 'todo', 10, 'task', 'st', 'sam'),
     ('q', 'b1', 12, 'on p', 'todo', 11, 'task', 'st', 'sam'),
     ('r', 'b1', 13, 'on q', 'todo', 12, 'task', 'st', 'sam'),
     ('z', 'b1', 14, 'on p and loose', 'todo', 13, 'task', 'st', 'sam'),
@@ -155,28 +155,30 @@ db.exec(`
     ('st', 'dev'), ('p', 'dev'), ('q', 'dev'), ('r', 'dev'), ('z', 'dev'), ('st2', 'dev'), ('m', 'dev'), ('n', 'dev');
   INSERT INTO task_dependencies (task_id, depends_on_id) VALUES ('q', 'p'), ('r', 'q'), ('z', 'p'), ('z', 'loose'), ('n', 'm');
 `);
-const push = (task: string, kind: "branch" | "pull", state: string) =>
+const push = (task: string, kind: "branch" | "pull", name: string, state = "open") =>
   db
     .prepare(
-      `INSERT INTO task_code (id, task_id, repo_id, kind, name, url, state, ref, updated_at) VALUES (?, ?, 'repo', ?, ?, 'https://x.test', ?, 'closes', '2026-12-14T00:00:00Z')`,
+      `INSERT INTO task_code (id, task_id, repo_id, kind, name, url, state, ref, updated_at) VALUES (?, ?, 'repo', ?, ?, 'https://x.test', ?, 'mentions', '2026-12-14T00:00:00Z')`,
     )
-    .run(`${task}-${kind}`, task, kind, `${task}-${kind}`, state);
+    .run(`${task}-${kind}-${name}`, task, kind, name, state);
 startRun("r5");
-t("the lane claims its stack's story and bottom task", (await claim("r5", "st")) === "ok" && (await claim("r5", "p")) === "ok");
-t("the next task waits while the one below has nothing pushed", (await claim("r5", "q")) === "409 waiting");
-push("p", "pull", "open");
-t("with the one below an open PR, the lane claims the next", (await claim("r5", "q")) === "ok");
-t("a task whose sibling below has nothing pushed still waits", (await claim("r5", "r")) === "409 waiting");
-push("q", "branch", "open");
-t("a pushed branch counts as well as a PR", (await claim("r5", "r")) === "ok");
+t("the lane claims its story and first card", (await claim("r5", "st")) === "ok" && (await claim("r5", "p")) === "ok");
+t("the next card waits while the one below has nothing pushed", (await claim("r5", "q")) === "409 waiting");
+push("p", "pull", "41");
+push("p", "branch", "bb-11-first-card");
+t("a PR or a branch of the card's own no longer counts", (await claim("r5", "q")) === "409 waiting");
+push("p", "branch", "bb-10-a-lane");
+t("with the card below's commits on the story's branch, the lane claims the next", (await claim("r5", "q")) === "ok");
+t("a card whose sibling below has nothing on the story's branch still waits", (await claim("r5", "r")) === "409 waiting");
+push("q", "branch", "bb-10-a-lane", "closed");
+t("a deleted story branch doesn't count", (await claim("r5", "r")) === "409 waiting");
+db.exec(`UPDATE task_code SET state = 'open' WHERE task_id = 'q'`);
+t("once it is there, the next card is the lane's", (await claim("r5", "r")) === "ok");
 t("a dependency outside the story still makes it wait", (await claim("r5", "z")) === "409 waiting");
-push("m", "pull", "draft");
+push("m", "branch", "bb-15-nobody-holds-it");
 startRun("r6");
 t("a run that doesn't hold the story waits as ever", (await claim("r6", "n")) === "409 waiting");
 t("so does an interactive session", (await claim(undefined as unknown as string, "n")) === "409 waiting");
-db.exec(`UPDATE task_code SET state = 'closed' WHERE task_id = 'p'`);
-db.exec(`DELETE FROM task_claims WHERE task_id = 'q'`);
-t("a PR closed without merging doesn't count", (await claim("r5", "q")) === "409 waiting");
 
 let failed = 0;
 for (const [name, pass] of cases) {

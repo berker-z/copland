@@ -720,23 +720,25 @@ docs/DESIGN.md under Touch.
   change, with a comment. COPL-228/229 sat in doing for seven weeks after
   being planned and released. The guide now says to move planned or
   released work back to todo. Pinned by `checks/stranded.check.ts`
-- Stacked claims (COPL-238, `postClaim` in `src/worker/routes/runs.ts`):
-  the supervised run holding a story may claim a task of it whose open
-  dependencies are all siblings with work pushed (`task_code` open or
-  draft, PR or branch). Anyone else, and any dependency outside the story,
-  waits for merged as before. Pinned in `checks/lanes.check.ts`
-- Drift for stacked PRs (COPL-239, `src/worker/drift.ts`): each PR's target
-  is kept (`task_code.base_ref`, migration 0043) and drift measures against
-  it, re-measuring the PRs into a branch when that branch is pushed. A
-  retarget clears base, drift and re-check. Pinned in
-  `checks/drift.check.ts`
-- How a lane builds and merges its stack (COPL-240): the guide's Stacks
-  paragraph and `docs/GITHUB.md`'s Stacked PRs section, pinned in
-  `checks/mcp.check.ts`
-- The daemon's lane stacks (COPL-242): its prompt builds each task on the
-  branch below and merges bottom-up; a stacked task reports its files from
-  the branch below; the task it is on is the claim whose branch is checked
-  out; a review_first PR on it ends the lane like a worker's
+- A story lands as one PR (COPL-270, 271): a lane builds the story on one
+  branch named after it, a commit or more per task naming the task's key.
+  A push links a branch to the tasks its distinct commits name, and moves
+  (and on deletion closes) every task on it; the run holding the story
+  claims a task once its sibling dependencies have commits on the story's
+  branch (`postClaim`); one PR with `Fixes` for each task and the story
+  closes them all, a key list after one keyword counting too (`closedIn`).
+  review_first on a task holds the story's PR, shown on the story's MCP
+  summary (`review_held_by`). Drift measures only PRs into the default
+  branch; stacked PRs (COPL-238, 239, 240) are gone from the Worker and
+  the guide (its Stories paragraph). Pinned in `checks/lanes.check.ts`,
+  `checks/storyPr.check.ts`, `checks/drift.check.ts`, `checks/mcp.check.ts`
+- The daemon's lane prompt builds the story on one branch (COPL-271). Its
+  file reports still come per task, measured against the merge base with
+  main (the stack measurement of COPL-242 finds no branch below now), so a
+  story's tasks report cumulative files and may show overlap with each
+  other; the task it is on is any claim but the story's when the branch
+  names the story; and its review_first watch looks at that task, not the
+  story
 - Handoffs recorded (COPL-241, migration 0044): `finish { handoff: true }`
   (completed only) is kept as `Run.handedOff`, and `usage.fromHandoff` is
   summed into spent beside `resumed`. The daemon's structs carry both;

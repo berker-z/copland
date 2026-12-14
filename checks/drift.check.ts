@@ -87,11 +87,9 @@ db.exec(`UPDATE tasks SET completed_at = '2026-10-26T01:00:00Z' WHERE id = 't1'`
 await measure(drift({ overlap: [...heavy, "d.ts", "e.ts"] }));
 t("a closed task hears nothing", comments() === 2);
 
-/* Stacked PRs (COPL-239): measured against the branch they target, and from scratch once retargeted. */
-const stacked = drift({ overlap: heavy, into: "bb-11-bottom" });
-t("a stacked PR's status names the branch it targets", driftStatus(stacked).description.startsWith("bb-11-bottom changed 3 files"));
-t("so does its notice", !!driftNotice(null, stacked)?.startsWith("Copland (drift): bb-11-bottom changed") && !driftNotice(null, stacked)?.includes("main"));
-t("drift kept before it still says main", driftStatus(drift({ overlap: heavy })).description.startsWith("main changed"));
+/* The PR's target (COPL-271): only PRs into the default branch are measured; a stack's are no more. */
+t("the status names the default branch it targets", driftStatus(drift({ overlap: heavy, into: "trunk" })).description.startsWith("trunk changed 3 files"));
+t("drift kept before targets were kept says main", driftStatus(drift({ overlap: heavy })).description.startsWith("main changed"));
 
 db.exec(`
   INSERT INTO tasks (id, board_id, number, title, stage_id, created_by) VALUES ('t2', 'b1', 2, 'T2', 'doing', 'sam'), ('t3', 'b1', 3, 'T3', 'doing', 'sam');
@@ -100,35 +98,22 @@ db.exec(`
     ('c3', 't3', 'r1', 'pull', '9', 'https://github.com/sam/x/pull/9', 'draft', 'closes', 'h9', '2026-10-26T00:00:00Z', 'bb-2-second');
   UPDATE tasks SET completed_at = NULL WHERE id = 't1';
 `);
-const into = async (branch: string) =>
-  (await openPulls(env.DB, "sam/x", branch, "main")).map((p) => `${p.number}>${p.into}`).sort().join(",");
-t("main moving re-measures PRs into main, and those whose target isn't known yet", (await into("main")) === "7>main,8>main");
-t("a lane's branch moving re-measures only the PR stacked on it", (await into("bb-2-second")) === "9>bb-2-second");
-t("a branch nothing targets re-measures nothing", (await into("bb-3-third")) === "");
+const pulls = async () => (await openPulls(env.DB, "sam/x", "main")).map((p) => `${p.number}>${p.into}`).sort().join(",");
+t("main moving re-measures PRs into main, and those whose target isn't known", (await pulls()) === "7>main,8>main");
 
-const upsert = (id: string, task: string, name: string, baseRef: string | null) =>
+const upsert = (task: string, name: string, baseRef: string | null) =>
   upsertCode(
     env,
     { taskId: task, repoId: "r1", kind: "pull", name, title: "x", url: "https://x.test", state: "open", ref: "closes", headSha: "h", baseRef },
     "2026-12-14T00:00:00Z",
   ).run();
 const code = (id: string) =>
-  db.prepare(`SELECT base_ref, base_sha, drift, revalidated_main FROM task_code WHERE id = ?`).get(id) as {
-    base_ref: string | null;
-    base_sha: string | null;
-    drift: string | null;
-    revalidated_main: string | null;
-  };
-db.exec(`UPDATE task_code SET base_sha = 'old', drift = '{}', revalidated_main = 'rv'`);
-await upsert("c3", "t3", "9", "bb-2-second");
-t("a PR moving on its own target keeps its base and re-check", code("c3").base_sha === "old" && code("c3").revalidated_main === "rv");
-await upsert("c3", "t3", "9", "main");
-t(
-  "retargeted to main, it starts over: no base, no drift, no re-check of the old branch",
-  code("c3").base_ref === "main" && code("c3").base_sha === null && code("c3").drift === null && code("c3").revalidated_main === null,
-);
-await upsert("c1", "t1", "7", "main");
+  db.prepare(`SELECT base_ref, base_sha FROM task_code WHERE id = ?`).get(id) as { base_ref: string | null; base_sha: string | null };
+db.exec(`UPDATE task_code SET base_sha = 'old'`);
+await upsert("t1", "7", "main");
 t("a PR stored before targets were kept learns its target and keeps its base", code("c1").base_ref === "main" && code("c1").base_sha === "old");
+await upsert("t3", "9", "main");
+t("retargeted onto main, it is measured with the rest", code("c3").base_ref === "main" && (await pulls()) === "7>main,8>main,9>main");
 
 let failed = 0;
 for (const [name, pass] of cases) {
