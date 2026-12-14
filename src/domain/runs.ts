@@ -26,6 +26,13 @@ export type RunKind = (typeof RUN_KINDS)[number];
 export const RUN_LEASE_MS = 10 * 60 * 1000;
 
 /**
+ * How long a run asked to hand off because its box was turned off has
+ * before its daemon is told to stop it (COPL-264): GET /api/runs/:id says
+ * stop once this much has passed since the ask.
+ */
+export const BOX_OFF_GRACE_MS = 15 * 60 * 1000;
+
+/**
  * The same for an interactive run. A little longer, because a chat session
  * goes quiet while its person reads and types; with the hook renewing it on
  * every tool use, fifteen quiet minutes means nobody is at the session.

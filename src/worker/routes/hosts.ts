@@ -3,7 +3,7 @@
    domain/hosts.ts).
    ----------------------------------------------------------------------------
      PUT /api/hosts/self                    { hostname, version, capabilities } → { host }
-     PUT /api/agents/:id/hosts/:hostname    { on } → { hosts }: the owner's switch (COPL-263)
+     PUT /api/agents/:id/hosts/:hostname    { on } → { hosts, askedToHandOff }: the owner's switch (COPL-263)
 
    An agent's daemon reports the machine it runs on, with the agent's own
    token, at startup and whenever any of it changes: the hostname, the box's
@@ -32,6 +32,7 @@
    ========================================================================== */
 
 import { liveOnTwoHosts, MAX_HOSTS, parseHostname, parseHostReport, type HostCapabilities } from "@/domain/hosts";
+import { BOX_OFF_GRACE_MS } from "@/domain/runs";
 import type { AgentHost, Viewer } from "@/domain/types";
 import type { Env } from "../env";
 import { badRequest, forbidden, json, notFound, nowIso, readJson } from "../http";
@@ -150,8 +151,12 @@ export async function hostIsOn(db: D1Database, agentId: string, hostname: string
  * it off. :id is the agent's id or its name ("dev" for @sam/dev). From the
  * app or the owner's own token (mine(null) keeps agents out). The agent
  * hears it on its socket, so its daemons read the switch at once, and the
- * owner's tabs refetch. Answers with the agent's boxes as GET /api/agents
- * has them.
+ * owner's tabs refetch. The agent's supervised runs going on a box that
+ * goes off are asked to hand off (COPL-264): told once through their
+ * heartbeat's news (POST /api/runs/current/news), and past BOX_OFF_GRACE_MS
+ * GET /api/runs/:id tells their daemon to stop them. Turning a box back on
+ * withdraws the ask for its runs. Answers with the agent's boxes as GET
+ * /api/agents has them, and how many runs were asked to hand off.
  */
 export async function putAgentHost(
   request: Request,
@@ -177,12 +182,30 @@ export async function putAgentHost(
   const exists =
     name && (await db.prepare(`SELECT 1 FROM agent_hosts WHERE user_id = ?1 AND hostname = ?2`).bind(found.id, name).first());
   if (!exists) throw notFound("That agent has no box by that name; a box is listed once its daemon reports");
+  /* The agent's runs going on a box that goes off are asked to hand off (COPL-264), and stopped by
+     their daemon past the grace; on, it is the other boxes that go off, and this one's runs keep going. */
+  const now = new Date();
+  const ask = db
+    .prepare(
+      `UPDATE runs SET handoff_asked_at = ?3, stop_at = ?4, handoff_told_at = NULL
+        WHERE user_id = ?1 AND status = 'running' AND kind = 'supervised' AND handoff_asked_at IS NULL
+          AND ${body.on ? "host IN (SELECT hostname FROM agent_hosts WHERE user_id = ?1 AND enabled = 1 AND hostname != ?2)" : "host = ?2"}`,
+    )
+    .bind(found.id, name, now.toISOString(), new Date(now.getTime() + BOX_OFF_GRACE_MS).toISOString());
   /* One on per agent: on is this one alone, off is this one off. */
-  await (body.on
-    ? db.prepare(`UPDATE agent_hosts SET enabled = (hostname = ?2) WHERE user_id = ?1`).bind(found.id, name)
-    : db.prepare(`UPDATE agent_hosts SET enabled = 0 WHERE user_id = ?1 AND hostname = ?2`).bind(found.id, name)
-  ).run();
+  const [asked] = await db.batch(
+    body.on
+      ? [
+          ask,
+          /* Back on before its runs went: the ask is withdrawn. */
+          db
+            .prepare(`UPDATE runs SET handoff_asked_at = NULL, stop_at = NULL, handoff_told_at = NULL WHERE user_id = ?1 AND status = 'running' AND host = ?2`)
+            .bind(found.id, name),
+          db.prepare(`UPDATE agent_hosts SET enabled = (hostname = ?2) WHERE user_id = ?1`).bind(found.id, name),
+        ]
+      : [ask, db.prepare(`UPDATE agent_hosts SET enabled = 0 WHERE user_id = ?1 AND hostname = ?2`).bind(found.id, name)],
+  );
   changes.notify([found.id, viewer.user.id], "agents");
   const hosts = (await agentHosts(env, viewer.user.id, [found.id])).get(found.id)?.hosts ?? [];
-  return json({ hosts });
+  return json({ hosts, askedToHandOff: asked.meta.changes ?? 0 });
 }
