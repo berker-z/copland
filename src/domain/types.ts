@@ -226,6 +226,12 @@ export interface ReadyTask {
   key: string;
   boardId: string;
   updatedAt: string;
+  /**
+   * A merge continuation (COPL-293): a lane or task queued for its repo's
+   * merge lock whose turn has come. It is in an active stage, and its run
+   * carries on from its pushed branch and its handoff.
+   */
+  resume: boolean;
 }
 
 /**

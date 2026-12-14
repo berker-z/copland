@@ -499,13 +499,22 @@ function parseReviewFirst(viewer: Viewer, value: unknown): boolean {
   return parseFlag(value, "reviewFirst");
 }
 
-/** PATCH /api/tasks/:id: any subset of the fields POST takes. */
+/**
+ * PATCH /api/tasks/:id: any subset of the fields POST takes.
+ *
+ * `guard`, for Copland's own moves (the stranded sweep, COPL-292): a
+ * statement run first in the write's batch that fails it (a row that breaks
+ * task_claims' NOT NULL, as laneGuardStatement does) when the task is no
+ * longer as the caller found it. Then nothing is written, and the write is
+ * refused as 409 `changed`: someone moved on, and their word stands.
+ */
 export async function patchTask(
   request: Request,
   env: Env,
   viewer: Viewer,
   id: string,
   changes: Changes,
+  guard?: D1PreparedStatement,
 ): Promise<Response> {
   const db = env.DB;
   const { task, board } = await taskFor(env, viewer, id, "editor");
@@ -627,6 +636,7 @@ export async function patchTask(
   let done: D1Result[];
   try {
     done = await db.batch([
+      ...(guard ? [guard] : []),
       bumpStatement(db, board.id),
       db.prepare(`UPDATE tasks SET ${sets.join(", ")} WHERE id = ?1`).bind(id, ...values),
       ...extra,
@@ -639,13 +649,17 @@ export async function patchTask(
     ]);
   } catch (error) {
     /* Nothing else in the batch writes task_claims but to delete: a constraint on it is the guard's. */
-    if (!replans || !/task_claims/.test(String((error as Error)?.message))) throw error;
+    if (!/task_claims/.test(String((error as Error)?.message))) throw error;
+    if (guard) throw conflict(`${task.key} changed since it was looked at; nothing was written`, "changed");
+    if (!replans) throw error;
     throw conflict(
       `That would split a lane: ${task.key} and its story would be held by two different runs. A story's tasks are its lane's; try again once one of those claims ends`,
       "lane",
     );
   }
-  const unblocked = closed.length ? unblockedAudience(done[done.length - 2]) : [];
+  if (guard) done.shift();
+  /* The unblocked statement sits before the claims release, and the lane guard when there is one. */
+  const unblocked = closed.length ? unblockedAudience(done[done.length - (replans ? 3 : 2)]) : [];
 
   /* A new stage or parent names everything above it too, old parent and
      new: their progress can move. Whoever was on it before hears it as well

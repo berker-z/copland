@@ -22,7 +22,7 @@ import type { MyWork, ReadyTask, Viewer } from "@/domain/types";
 import { boardsFor } from "../access";
 import type { Env } from "../env";
 import { json } from "../http";
-import { LIVE_CLAIM } from "../repo/runs";
+import { dispositionSql } from "../repo/eligibility";
 
 export async function getMyWork(env: Env, viewer: Viewer): Promise<Response> {
   const boards = await boardsFor(env.DB, viewer);
@@ -58,44 +58,60 @@ export async function getMyWork(env: Env, viewer: Viewer): Promise<Response> {
 
 /**
  * GET /api/tasks/ready: the caller's tasks that can be started now (COPL-86).
- * Assigned to the caller, in a todo stage, not a milestone (a checkpoint, not
- * work), every task it depends on closed (for code, merged: COPL-78), and no
- * live claim on it. What the daemon pulls besides its inbox, so work an agent
- * gave itself, or work whose dependencies just closed, starts without anyone
- * saying so. Copland decides whether work may start; the daemon only asks.
+ * Assigned to the caller, on a board it is on, and ready by the one rule for
+ * it (domain/eligibility.ts, COPL-291): in a todo stage, not a milestone (a
+ * checkpoint, not work), no live claim, no merge place that still stands,
+ * every task it depends on closed (for code, merged: COPL-78), and not a
+ * parent following its children. What the daemon pulls besides its inbox,
+ * so work an agent gave itself, or work whose dependencies just closed,
+ * starts without anyone saying so. Copland decides whether work may start;
+ * the daemon only asks.
  *
  * A story is a lane (COPL-227, board doc orchestration): one run takes the
  * story and does its tasks in turn, so a task whose parent is an open story
  * the caller is assigned to is not offered on its own; the story is. When
  * the caller isn't on the story, its daemon won't run that lane, and the
  * task is offered as any other, so it can't get stuck. Tasks under an epic,
- * or with no parent, are offered as ever. The story check reads the parent's
- * board off the stage (a parent is on its child's board), so SQLite asks it
- * only of todo tasks, after the stage join: on the task alone it is asked of
- * every open task on the caller's boards, a row read for each.
+ * or with no parent, are offered as ever.
+ *
+ * So is a merge continuation (COPL-293): a task, a lane's story most often,
+ * queued for its repo's merge lock whose turn has come (merge_due). It is
+ * in an active stage, nobody is on it (its daemon let the job go when it
+ * queued), and it is offered with `resume`, so whichever of the agent's
+ * boxes is on starts it from its branch and its handoff, after a restart
+ * or a switch of box too. Only the one rule says when: in todo it is
+ * ready, in an active stage only with its turn come.
+ *
+ * The joins narrow it to the caller's open tasks in todo and active stages
+ * first, by index, so the rule's reads are asked only of those.
  */
-export async function getReady(env: Env, viewer: Viewer): Promise<Response> {
+export async function getReady(env: Env, viewer: Viewer, url?: URL): Promise<Response> {
+  const after = url?.searchParams.get("after") ?? null;
+  const [afterAt, afterId] = after && after.includes("|") ? [after.slice(0, after.lastIndexOf("|")), after.slice(after.lastIndexOf("|") + 1)] : ["", ""];
   const { results } = await env.DB.prepare(
-    `SELECT t.id, b.key || '-' || t.number AS key, t.board_id, t.updated_at
+    `SELECT t.id, b.key || '-' || t.number AS key, t.board_id, t.updated_at, s.category = 'active' AS resume, t.created_at
        FROM tasks t
        JOIN boards b ON b.id = t.board_id AND b.archived_at IS NULL
        JOIN board_members m ON m.board_id = t.board_id AND m.user_id = ?1
-       JOIN stages s ON s.id = t.stage_id AND s.category = 'todo'
+       JOIN stages s ON s.id = t.stage_id AND s.category IN ('todo', 'active')
       WHERE t.deleted_at IS NULL AND t.completed_at IS NULL
-        AND coalesce(t.level, 'task') != 'milestone'
         AND EXISTS (SELECT 1 FROM task_assignees a WHERE a.task_id = t.id AND a.user_id = ?1)
-        AND NOT EXISTS (SELECT 1 FROM task_dependencies d JOIN tasks u ON u.id = d.depends_on_id
-                         WHERE d.task_id = t.id AND u.deleted_at IS NULL AND u.completed_at IS NULL)
-        AND NOT EXISTS (SELECT 1 FROM task_claims c JOIN runs r ON r.id = c.run_id
-                         WHERE c.task_id = t.id AND ${LIVE_CLAIM})
-        AND (t.parent_id IS NULL OR NOT EXISTS (SELECT 1 FROM tasks p JOIN task_assignees pa ON pa.task_id = p.id AND pa.user_id = ?1
-                         WHERE p.id = t.parent_id AND p.level = 'story' AND p.deleted_at IS NULL AND p.completed_at IS NULL
-                           AND p.board_id = s.board_id))
-      ORDER BY t.created_at
-      LIMIT 50`,
+        ${after ? "AND (t.created_at > ?2 OR (t.created_at = ?2 AND t.id > ?3))" : ""}
+        AND (${dispositionSql("?1")}) IN ('ready', 'merge_due')
+      ORDER BY t.created_at, t.id
+      LIMIT ${READY_PAGE}`,
   )
-    .bind(viewer.user.id)
-    .all<{ id: string; key: string; board_id: string; updated_at: string }>();
-  const ready: ReadyTask[] = results.map((r) => ({ id: r.id, key: r.key, boardId: r.board_id, updatedAt: r.updated_at }));
-  return json({ tasks: ready });
+    .bind(viewer.user.id, ...(after ? [afterAt, afterId] : []))
+    .all<{ id: string; key: string; board_id: string; updated_at: string; resume: number; created_at: string }>();
+  const ready: ReadyTask[] = results.map((r) => ({ id: r.id, key: r.key, boardId: r.board_id, updatedAt: r.updated_at, resume: r.resume === 1 }));
+  const last = results.length === READY_PAGE ? results[results.length - 1] : null;
+  return json({ tasks: ready, next: last ? `${last.created_at}|${last.id}` : null });
 }
+
+/**
+ * Ready tasks per page. A daemon that passes over a whole page (work its
+ * machine can't push, a task it already ran unchanged) reads the next with
+ * `after` (the page's `next`), so work further down is never starved by work
+ * at the top that can't start (COPL-294).
+ */
+export const READY_PAGE = 50;

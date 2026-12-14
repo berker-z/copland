@@ -23,6 +23,29 @@ board doc "orchestration hardening, later".
 - [x] A run's secret lets go only of its own run's things (COPL-290): its
       task and message claims, its merge-lock place, and its run (read,
       steps, finish). The principal's token and the app still step in.
+- [x] Why an open task waits, decided once (COPL-291): a disposition
+      (`src/domain/eligibility.ts`, in SQL in `src/worker/repo/eligibility.ts`)
+      tells ready work from running, lane, rollup, review, merge and
+      abandoned work. `GET /api/tasks/ready` reads it; claim admission keeps
+      its own checks. `checks/eligibility.check.ts` holds SQL and rule to
+      each other over every combination.
+- [x] The stranded sweep keeps deliberate waits (COPL-292): it moves only
+      abandoned work by that rule, so review_first work with an open PR, a
+      story held for review, a lane's pushed tasks and a queued merge stay;
+      a stale merge place no longer blocks recovery; the move is guarded
+      (`patchTask`'s `guard`) against a claim or a close after it looked.
+- [x] A queued merge comes back by itself (COPL-293): a lane queued for the
+      merge lock ends its job, no slot held; the cron tidies every line,
+      places of closed, deleted or reassigned tasks included, and a turn
+      that has come is offered by `GET /api/tasks/ready` with `resume`, to
+      whichever box is on. `checks/mergeResume.check.ts`, and the daemon's
+      park-and-resume tests, a restart among them.
+- [x] A failed run's work is retried with nothing new (COPL-294): the wake
+      guard remembered the task as Copland's put-back left it, so it looked
+      unchanged and never ran again. Ready work is Copland's word now: a
+      failed or interrupted run's task is retried while ready, after a
+      doubling wait (1 to 30 minutes); the ready list pages (`after`), up to
+      four pages a poll. Reproduced first in the daemon's tests.
 
 ### Which box runs each agent (COPL-262)
 

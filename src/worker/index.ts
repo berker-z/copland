@@ -104,7 +104,7 @@ import { deleteOwnToken, deleteToken, getTokens, postToken, SELF_REVOKE_PATH } f
 import { handleIntegration, isIntegrationPath } from "./integrations";
 import { getTaskDrift, postRevalidate } from "./drift";
 import { getBoardOverlap, getTaskOverlap, putTaskFiles } from "./routes/files";
-import { deleteMergeLock, getMergeLock, postMergeLock } from "./routes/mergeLock";
+import { deleteMergeLock, getMergeLock, postMergeLock, tidyMergeLocks } from "./routes/mergeLock";
 import { asAccess, bearerFrom, requireWriteScope, touchStatements } from "./tokens";
 import { getMarketExtras } from "./routes/markets";
 import { deleteNote, getNotes, patchNote, postNote } from "./routes/notes";
@@ -318,7 +318,7 @@ const api = new Router<Ctx>()
   /* Before /api/tasks/:id, which would otherwise take "mine" for a task. */
   .on("GET", "/api/tasks/mine", ({ env, viewer }) => getMyWork(env, viewer))
   /* Also before /:id: what the caller can start now; the daemon pulls it (COPL-86). */
-  .on("GET", "/api/tasks/ready", ({ env, viewer }) => getReady(env, viewer))
+  .on("GET", "/api/tasks/ready", ({ env, viewer, url }) => getReady(env, viewer, url))
   .on("GET", "/api/tasks/:id", ({ env, viewer }, { id }) => getTask(env, viewer, id))
   /* The open tasks waiting on it: the daemon's chains (COPL-212). */
   .on("GET", "/api/tasks/:id/dependents", ({ env, viewer }, { id }) => getDependents(env, viewer, id))
@@ -549,7 +549,8 @@ export default {
   /*
    * The cron in wrangler.jsonc: supervised runs gone quiet put their tasks
    * back (COPL-97), agent work stranded in doing goes back to todo on the
-   * hour (COPL-260), device requests are tidied, and rows nothing reads any
+   * hour (COPL-260), device requests are tidied, merge locks are tidied
+   * (COPL-293), and rows nothing reads any
    * more are deleted (housekeeping.ts, COPL-112), with what was deleted over
    * 30 days ago purged on the hour (purge.ts, COPL-113). The hour is the
    * tick's scheduled time, so a tick that runs late still counts as its own.
@@ -558,6 +559,8 @@ export default {
     await sweepStaleRuns(env, ctx);
     const changes = new Changes();
     await sweepDeviceRequests(env, changes);
+    /* Merge places that no longer stand go, and a turn that has come is said, with nobody writing the lock (COPL-293). */
+    await tidyMergeLocks(env.DB, changes);
     const now = new Date(controller.scheduledTime);
     if (hourlyTick(now)) {
       /* Agent work left in doing with nobody on it goes back to todo (COPL-260). */
