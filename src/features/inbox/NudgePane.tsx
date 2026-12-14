@@ -15,7 +15,6 @@
    ========================================================================== */
 
 import { useState } from "react";
-import { twoHostsWarning } from "@/domain/hosts";
 import type { Recipient } from "@/domain/types";
 import { useRecipients } from "@/lib/queries";
 import { Avatar } from "@/ui/Avatar";
@@ -24,7 +23,7 @@ import type { SettingsPage } from "../settings/SettingsModal";
 import { MessageInput } from "./MessageInput";
 
 function Row({ recipient, picked, onPick }: { recipient: Recipient; picked: boolean; onPick: () => void }) {
-  const { user, connected, hosts, liveOnTwoHosts } = recipient;
+  const { user, connected, hosts } = recipient;
   return (
     <div className={`border-b border-divider last:border-b-0 ${picked ? "bg-raised" : ""}`}>
       <button
@@ -39,7 +38,6 @@ function Row({ recipient, picked, onPick }: { recipient: Recipient; picked: bool
         </span>
         <span className={`shrink-0 text-xs ${connected ? "text-green" : "text-muted"}`}>{connected ? "box on" : "box off"}</span>
       </button>
-      {liveOnTwoHosts && <p className="px-4 pb-2.5 -mt-1 text-xs text-yellow">{twoHostsWarning(hosts)}</p>}
       {picked && (
         <div className="px-4 pb-3">
           {!connected && <p className="text-xs text-muted mb-2">Its box isn't connected; nothing reads the message until it is.</p>}

@@ -1112,22 +1112,22 @@ mod tests {
                 name: "github".into(),
                 status: Status::Warn,
                 detail: "no github.com login".into(),
-                fix: Some(Fix {
-                    description: "log in with gh".into(),
-                    actions: vec![
+                fix: Some(Fix::runs(
+                    "log in with gh",
+                    vec![
                         Action::Run(vec!["gh".into(), "auth".into(), "login".into()]),
                         Action::Run(vec!["gh".into(), "auth".into(), "setup-git".into()]),
                     ],
-                }),
+                )),
             },
             Check {
                 name: "code_dir".into(),
                 status: Status::Fail,
                 detail: "~/code isn't there".into(),
-                fix: Some(Fix {
-                    description: "make it".into(),
-                    actions: vec![Action::CreateDir("/tmp/copland-wizard-test/code".into())],
-                }),
+                fix: Some(Fix::safe(
+                    "make it",
+                    vec![Action::CreateDir("/tmp/copland-wizard-test/code".into())],
+                )),
             },
             Check {
                 name: "token @me/dev".into(),

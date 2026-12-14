@@ -94,8 +94,7 @@ t("done inside the window is on done", keys(wired.done) === "recent" && wired.do
 t("a task with two of sam's agents shows once, as the claimer's", all.filter((w) => w.title === "claimed").length === 1 && wired.doing[0].agentId === "ops");
 const [dev, ops] = wired.agents;
 t("an agent lists its hosts, the latest first, with which are live", JSON.stringify(ops?.hosts.map((h) => [h.hostname, h.live])) === JSON.stringify([["server", true], ["laptop", true]]));
-t("live on two hosts at once is flagged", ops?.liveOnTwoHosts === true);
-t("a host it reported but isn't live on is not live, and one host is no warning", JSON.stringify(dev?.hosts.map((h) => [h.hostname, h.live])) === JSON.stringify([["old-box", false]]) && !dev.liveOnTwoHosts);
+t("a host it reported but isn't live on is not live", JSON.stringify(dev?.hosts.map((h) => [h.hostname, h.live])) === JSON.stringify([["old-box", false]]));
 /* COPL-267: what the pane's switches need. */
 const [server, laptop] = ops?.hosts ?? [];
 t("a host says whether its owner turned it on", laptop?.on === true && server?.on === false && dev?.hosts[0]?.on === false);

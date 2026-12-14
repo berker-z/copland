@@ -13,9 +13,8 @@
 //!
 //! Each says where it runs (COPL-183), "dev · laptop": the hosts it is live
 //! on now, else the one it last reported from, else, for one this machine
-//! runs, this machine. One live on two hosts at once gets the web app's
-//! warning (`twoHostsWarning` in `src/domain/hosts.ts`), here in full and in
-//! the live view's status line in short.
+//! runs, this machine. Live on two hosts at once is no warning (COPL-276):
+//! only the box its owner turned on starts runs.
 //!
 //! `m` messages the selected agent (COPL-109): one line, sent with
 //! `POST /api/messages` as you. That needs your read-and-write token
@@ -163,8 +162,6 @@ pub struct Hosts {
     pub live: Vec<String>,
     /// The one it reported from last, live or not.
     pub last: Option<String>,
-    /// Live on two hosts at once and not paused: warned about.
-    pub two: bool,
 }
 
 impl Hosts {
@@ -174,7 +171,6 @@ impl Hosts {
         Self {
             live,
             last: w.hosts.first().map(|h| h.hostname.clone()),
-            two: w.live_on_two_hosts && !w.paused,
         }
     }
 
@@ -186,35 +182,6 @@ impl Hosts {
         }
         self.last.as_deref().or(here).map(|h| (h.to_string(), Role::Faint))
     }
-}
-
-/// Hostnames as a sentence names them: "laptop", "laptop and server", "a, b and c"
-/// (`hostList` in `src/domain/hosts.ts`).
-pub fn host_list(hosts: &[String]) -> String {
-    match hosts {
-        [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
-}
-
-/// Where an agent live on two hosts at once is live, naming the ones it knows (one live but
-/// never reported has no name to give).
-pub fn where_live(w: &WiredAgent) -> String {
-    let live = Hosts::of(w).live;
-    if live.len() > 1 {
-        host_list(&live)
-    } else {
-        "two hosts".into()
-    }
-}
-
-/// What the web app says when an agent is live on two hosts at once (`twoHostsWarning`).
-pub fn two_hosts_warning(w: &WiredAgent) -> String {
-    format!(
-        "Live on {} at once: usually a forgotten daemon. Stop the one you don't mean to run.",
-        where_live(w)
-    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1173,17 +1140,6 @@ impl Agents {
             lines.push(Line(spans, None));
             clicks.push(Some(format!("row:{i}")));
         }
-        /* Live on two hosts at once: usually a forgotten daemon, the agent scrolled away or not. */
-        for w in wired.unwrap_or_default().iter().filter(|w| Hosts::of(w).two) {
-            lines.push(Line(
-                vec![
-                    Span::new(format!("{} ", name(&w.handle)), Role::Yellow),
-                    Span::new(two_hosts_warning(w), Role::Yellow),
-                ],
-                None,
-            ));
-            clicks.push(None);
-        }
 
         let row = list.get(selected);
         let detail = if self.busy {
@@ -1462,7 +1418,6 @@ mod tests {
             name: name(handle).into(),
             paused,
             hosts: Vec::new(),
-            live_on_two_hosts: false,
         }
     }
 
@@ -1490,34 +1445,10 @@ mod tests {
         );
         /* Live: where it is, the live ones only. */
         w.hosts = vec![host("server", true), host("old", false), host("laptop", true)];
-        w.live_on_two_hosts = true;
-        let h = Hosts::of(&w);
-        assert_eq!(h.label(None), Some(("laptop, server".into(), Role::Muted)));
-        assert!(h.two);
         assert_eq!(
-            two_hosts_warning(&w),
-            "Live on laptop and server at once: usually a forgotten daemon. Stop the one you don't mean to run."
+            Hosts::of(&w).label(None),
+            Some(("laptop, server".into(), Role::Muted))
         );
-        /* Paused, it is warned about nowhere, as in Copland. */
-        w.paused = true;
-        assert!(!Hosts::of(&w).two);
-        /* Live on a second host that never reported: no name to give it. */
-        w.hosts = vec![host("laptop", true)];
-        assert_eq!(where_live(&w), "two hosts");
-    }
-
-    #[test]
-    fn names_hosts_and_warns_as_the_web_app_does() {
-        let s = |v: &[&str]| v.iter().map(|h| h.to_string()).collect::<Vec<_>>();
-        assert_eq!(host_list(&s(&[])), "");
-        assert_eq!(host_list(&s(&["a"])), "a");
-        assert_eq!(host_list(&s(&["a", "b"])), "a and b");
-        assert_eq!(host_list(&s(&["a", "b", "c"])), "a, b and c");
-        let ts = crate::webts::read("src/domain/hosts.ts");
-        assert!(ts.contains(r#"const where = hosts.length > 1 ? hostList(hosts) : "two hosts";"#));
-        assert!(ts.contains(
-            "return `Live on ${where} at once: usually a forgotten daemon. Stop the one you don't mean to run.`;"
-        ));
     }
 
     #[test]

@@ -17,8 +17,8 @@
    new one past that drops the one quiet the longest.
 
    The owner reads them on the agent's page (GET /api/agents, agentHosts
-   below), each with whether a socket from it is live right now, and the
-   flag for one agent live on two hosts at once (live.ts liveHosts).
+   below), each with whether a socket from it is live right now (live.ts
+   liveHosts).
 
    Which box runs the agent is the owner's choice (COPL-263,
    migrations/0046_host_switch.sql): every box is off until they turn it
@@ -31,7 +31,7 @@
    POST /api/runs refuses an agent's run from it (hostIsOn).
    ========================================================================== */
 
-import { liveOnTwoHosts, MAX_HOSTS, parseHostname, parseHostReport, type HostCapabilities } from "@/domain/hosts";
+import { MAX_HOSTS, parseHostname, parseHostReport, type HostCapabilities } from "@/domain/hosts";
 import { BOX_OFF_GRACE_MS } from "@/domain/runs";
 import type { AgentHost, Viewer } from "@/domain/types";
 import type { Env } from "../env";
@@ -99,16 +99,14 @@ export async function putOwnHost(request: Request, env: Env, viewer: Viewer, cha
 
 /**
  * An owner's agents' hosts, by agent: what each reported, the latest first,
- * with whether it is live now, and whether the agent is live on two hosts at
- * once. One read for the rows and one hub call per agent (liveHosts). A host
- * live but never reported (a daemon that names its socket but hasn't
- * reported yet) counts for the flag without a row of its own.
+ * with whether it is live now. One read for the rows and one hub call per
+ * agent (liveHosts).
  */
 export async function agentHosts(
   env: Env,
   ownerId: string,
   agentIds: string[],
-): Promise<Map<string, { hosts: AgentHost[]; liveOnTwoHosts: boolean }>> {
+): Promise<Map<string, { hosts: AgentHost[] }>> {
   const [{ results }, live] = await Promise.all([
     env.DB.prepare(
       `SELECT h.* FROM agent_hosts h JOIN users u ON u.id = h.user_id
@@ -125,7 +123,6 @@ export async function agentHosts(
         id,
         {
           hosts: results.filter((r) => r.user_id === id).map((r) => toHost(r, on.includes(r.hostname))),
-          liveOnTwoHosts: liveOnTwoHosts(on),
         },
       ];
     }),
