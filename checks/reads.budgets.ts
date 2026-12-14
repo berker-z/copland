@@ -101,4 +101,7 @@ export const BUDGETS: Record<string, Budget> = {
   /* The hourly purge finding nothing due (COPL-113): deleted tasks by the
      tasks_deleted index, and the boards table. */
   "cron: purge, nothing due": { rows: 6, flat: true },
+  /* The hourly sweep for agent work stranded in doing (COPL-260), finding
+     none: the active stages, then each board's tasks in them by index. */
+  "cron: stranded work, none": { rows: 31, flat: true },
 };

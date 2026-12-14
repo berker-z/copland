@@ -30,7 +30,7 @@ import type { AgentGrant, Viewer } from "@/domain/types";
 import { VERSION, VERSION_HEADER } from "@/domain/version";
 import { personalViewer } from "./access";
 import { finishLogin, logout, startCalendarConnect, startLogin } from "./auth";
-import { sweepStaleRuns } from "./deadRuns";
+import { sweepStaleRuns, sweepStranded } from "./deadRuns";
 import type { Env } from "./env";
 import { housekeep, hourlyTick } from "./housekeeping";
 import { purge } from "./purge";
@@ -526,7 +526,8 @@ export default {
 
   /*
    * The cron in wrangler.jsonc: supervised runs gone quiet put their tasks
-   * back (COPL-97), device requests are tidied, and rows nothing reads any
+   * back (COPL-97), agent work stranded in doing goes back to todo on the
+   * hour (COPL-260), device requests are tidied, and rows nothing reads any
    * more are deleted (housekeeping.ts, COPL-112), with what was deleted over
    * 30 days ago purged on the hour (purge.ts, COPL-113). The hour is the
    * tick's scheduled time, so a tick that runs late still counts as its own.
@@ -535,8 +536,12 @@ export default {
     await sweepStaleRuns(env, ctx);
     const changes = new Changes();
     await sweepDeviceRequests(env, changes);
-    changes.publish(env, ctx, null);
     const now = new Date(controller.scheduledTime);
+    if (hourlyTick(now)) {
+      /* Agent work left in doing with nobody on it goes back to todo (COPL-260). */
+      await sweepStranded(env, changes, now);
+    }
+    changes.publish(env, ctx, null);
     await housekeep(env.DB, now);
     /* Deleted tasks and archived boards over 30 days old, files first (COPL-113): hourly, as the keep-window deletes. */
     if (hourlyTick(now)) await purge(env.DB, env.FILES, now);

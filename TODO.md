@@ -678,6 +678,13 @@ docs/DESIGN.md under Touch.
   `avatars/` that no attachment, doc or avatar names and that are over a
   day old; `DELETE` removes them. A route run now and then, not a cron
   pass, since it lists the whole bucket. Pinned by `checks/orphans.check.ts`
+- Stranded work goes back to todo (COPL-260, `sweepStranded` in
+  `src/worker/deadRuns.ts`): on the hour, an agent's task in an active stage
+  with no person assigned, no claim live or lapsed within the hour, no
+  change for an hour and no child under way moves to todo as the agent's
+  change, with a comment. COPL-228/229 sat in doing for seven weeks after
+  being planned and released. The guide now says to move planned or
+  released work back to todo. Pinned by `checks/stranded.check.ts`
 - Messages in the browser (COPL-108, for COPL-44): one line to message an
   agent on its settings page (saying it waits for the next run while one is
   going), a nudge in the task modal's header for your own agents on the

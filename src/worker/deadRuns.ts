@@ -79,6 +79,72 @@ const HOW: Record<RunDeath, string> = {
   interrupted: "was interrupted",
 };
 
+/** How long an agent's task may sit in an active stage with no run or session on it before the sweep returns it (COPL-260). */
+export const STRANDED_MS = 60 * 60 * 1000;
+/** Tasks returned per sweep. */
+const STRANDED_BATCH = 20;
+
+/**
+ * Agent work left in an active stage with nobody on it goes back to todo
+ * (COPL-260). putBack covers a supervised run that dies; nothing covered a
+ * run or chat session that ended normally, or let go, with its task still
+ * active: a story claimed to be planned and then released, say. Such a task
+ * is never offered again, since GET /api/tasks/ready offers todo work only,
+ * and a story's tasks are its lane's alone; COPL-228 and COPL-229 sat in
+ * doing for seven weeks that way.
+ *
+ * Stranded means: open, in an active stage, assigned to an agent and to no
+ * person (a person's task in progress needs no claim, and is theirs to
+ * move), unchanged for STRANDED_MS, no claim on it live or lapsed within
+ * that time, and no child in an active or blocked stage (a parent that is
+ * active because its children are follows them, see followChildren). Each
+ * goes to the board's first todo stage as its agent's change, signed in the
+ * history, with a comment saying why. Run from the cron on the hour.
+ */
+export async function sweepStranded(env: Env, changes: Changes, now = new Date()): Promise<string[]> {
+  const db = env.DB;
+  const quiet = new Date(now.getTime() - STRANDED_MS).toISOString();
+  /* From the active stages, few, into each board's tasks by its index (board_id, stage_id). */
+  const { results } = await db
+    .prepare(
+      `SELECT t.id, s.name AS stage,
+              (SELECT a.user_id FROM task_assignees a JOIN users u ON u.id = a.user_id
+                WHERE a.task_id = t.id AND u.kind = 'agent' ORDER BY a.user_id LIMIT 1) AS agent_id
+         FROM stages s CROSS JOIN tasks t ON t.board_id = s.board_id AND t.stage_id = s.id
+        WHERE s.category = 'active' AND t.deleted_at IS NULL AND t.completed_at IS NULL AND t.updated_at < ?1
+          AND EXISTS (SELECT 1 FROM task_assignees a JOIN users u ON u.id = a.user_id WHERE a.task_id = t.id AND u.kind = 'agent')
+          AND NOT EXISTS (SELECT 1 FROM task_assignees a JOIN users u ON u.id = a.user_id WHERE a.task_id = t.id AND u.kind = 'person')
+          AND NOT EXISTS (SELECT 1 FROM task_claims c WHERE c.task_id = t.id AND c.claimed_until > ?1)
+          AND NOT EXISTS (SELECT 1 FROM tasks k JOIN stages ks ON ks.id = k.stage_id
+                           WHERE k.parent_id = t.id AND k.deleted_at IS NULL AND ks.category IN ('active', 'blocked'))
+        LIMIT ?2`,
+    )
+    .bind(quiet, STRANDED_BATCH)
+    .all<{ id: string; stage: string; agent_id: string }>();
+  const moved: string[] = [];
+  for (const row of results) {
+    const viewer = await principal(db, row.agent_id);
+    const task = viewer && (await findTask(db, row.id));
+    if (!viewer || !task) continue;
+    const todo = (await listStages(db, task.boardId)).find((s) => s.category === "todo");
+    if (!todo) continue;
+    const via = "Copland: nobody on it";
+    const move = new Request("https://copland.invalid/", { method: "PATCH", body: JSON.stringify({ stageId: todo.id }) });
+    const text =
+      `Back to ${todo.name}: this sat in ${row.stage} for over an hour with no run or session on it, and work there is never offered again. ` +
+      `From ${todo.name}, the next run picks it up.`;
+    const say = new Request("https://copland.invalid/", { method: "POST", body: JSON.stringify({ text }) });
+    try {
+      await asVia(via, () => patchTask(move, env, viewer, row.id, changes));
+      await asVia(via, () => postComment(say, env, viewer, row.id, changes));
+      moved.push(task.key);
+    } catch (error) {
+      if (!(error instanceof HttpError)) throw error;
+    }
+  }
+  return moved;
+}
+
 /** The principal as a viewer, or null when it can no longer act (an agent paused, an owner disabled). */
 async function principal(db: D1Database, userId: string): Promise<Viewer | null> {
   const row = await findUserById(db, userId);
