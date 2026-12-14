@@ -42,6 +42,11 @@ export const BUDGETS: Record<string, Budget> = {
   /* A task modal's merge locks (COPL-230), refetched with its board: the
      task, its board, and the repos with a place on a lock, none in the seed. */
   "GET /api/tasks/:id/merge-lock": { rows: 28, flat: true },
+  /* The run holding a task and its steps (COPL-278), refetched by the task
+     modal of the run's owner when its steps arrive, a few seconds apart at
+     most: the task as GET /api/tasks/:id reads it, its live claim, and the
+     run, whose steps are on its own row. */
+  "GET /api/tasks/:id/run": { rows: 33, flat: true },
   "GET /api/inbox": { rows: 241, flat: true },
   /* Where each agent runs (COPL-183, for the box): its reported hosts, one
      read over the owner's agents; 139 before. The boards' stages read once

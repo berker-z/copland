@@ -12,9 +12,10 @@
 
 import { useState } from "react";
 import { Avatar } from "@/ui/Avatar";
-import type { BoardDetail, Comment, Task, TaskEvent } from "@/domain/types";
+import { STEPS_KEPT, stepLine, usageLine } from "@/domain/runs";
+import type { BoardDetail, Comment, Task, TaskEvent, TaskRun } from "@/domain/types";
 import { useCommentEdits, useComments, useTaskEvents } from "@/lib/boardEdits";
-import { useMe } from "@/lib/queries";
+import { useMe, useTaskRun } from "@/lib/queries";
 import { when } from "@/ui/tone";
 import { CommentImages, PendingImages, PickImages, useCommentImages, useDropTarget } from "./CommentImages";
 import { CommentText, MentionTextarea } from "./Mentions";
@@ -257,11 +258,57 @@ function ClaimNote({ detail, task }: { detail: BoardDetail; task: Task }) {
   const claim = task.claim;
   const closed = task.completedAt !== null;
   const claimer = claim && !closed && Date.parse(claim.until) > Date.now() ? detail.members.find((m) => m.user.id === claim.userId)?.user : undefined;
+  const me = useMe().data?.user;
+  /* Its steps are its owner's to watch (GET /api/tasks/:id/run): asked only when the run is mine or my agent's. */
+  const mine = !!claimer && !!me && (claimer.id === me.id || claimer.ownerId === me.id);
+  const run = useTaskRun(task.id, claim && mine ? claim.runId : null).data?.run ?? null;
   if (!claim || !claimer) return null;
   return (
-    <p className="text-xs text-muted mb-1.5">
-      <span className="text-accent">{claimer.handle}</span> is working on this.{" "}
-      {claim.hears ? "It sees new comments at its next step." : "It sees new comments when it next reads the task."}
-    </p>
+    <div className="text-xs text-muted mb-1.5">
+      <p>
+        <span className="text-accent">{claimer.handle}</span> is working on this.{" "}
+        {claim.hears ? "It sees new comments at its next step." : "It sees new comments when it next reads the task."}
+      </p>
+      {run && <RunSteps run={run} />}
+    </div>
+  );
+}
+
+/** "8s", "6m", "1h05": how long since, for a run and its steps. */
+function ago(iso: string): string {
+  const s = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}`;
+}
+
+/**
+ * The run's steps, newest first (COPL-278): what it is doing now and just
+ * did, one line each, with what it has cost so far, and a word when it
+ * looks stuck.
+ */
+function RunSteps({ run }: { run: NonNullable<TaskRun["run"]> }) {
+  const steps = [...run.steps].reverse();
+  return (
+    <div className="mt-1 pl-3 border-l border-divider">
+      <p className="text-faint">
+        run {run.short}
+        {run.host ? ` on ${run.host}` : ""} · {ago(run.startedAt)} · {steps.length}
+        {steps.length === STEPS_KEPT ? "+" : ""} step{steps.length === 1 ? "" : "s"}
+        {run.liveUsage ? ` · ${usageLine(run.liveUsage)}` : ""}
+        {run.stuck && <span className="text-red"> · possibly stuck</span>}
+      </p>
+      {steps.length === 0 && <p className="text-faint">no steps reported yet</p>}
+      <ol>
+        {steps.map((s, i) => (
+          <li key={`${s.at}-${i}`} className={`flex gap-2 ${i === 0 ? "text-ink" : ""}`}>
+            <span className="min-w-0 truncate">{stepLine(s)}</span>
+            <span className="text-faint shrink-0" title={new Date(s.at).toLocaleString("en-GB")}>
+              {ago(s.at)} ago
+            </span>
+          </li>
+        ))}
+      </ol>
+    </div>
   );
 }

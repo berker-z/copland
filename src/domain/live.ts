@@ -42,7 +42,9 @@ export type LiveTopic =
   /** My agents: their settings, boards, grants and tokens. */
   | "agents"
   /** My inbox: assigned to me, mentioned me. */
-  | "inbox";
+  | "inbox"
+  /** What my runs and my agents' runs are doing: their steps (COPL-278), at most once every few seconds a run. */
+  | "runs";
 
 /**
  * What one write to a board changed, as its route knows it. Only `board` is

@@ -108,6 +108,13 @@ pub struct Run {
     pub since: String,
     /// Where it works, once made; None in the agent's workdir.
     pub worktree: Option<String>,
+    /// What it is doing now (COPL-279): its newest step in a line ("edit src/x.ts"), None before
+    /// its first or from a runtime that doesn't stream its steps. Absent from an older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+    /// When it took that step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_at: Option<String>,
 }
 
 /// One board repo, as this machine reaches it: what the host report sends as a capability.
@@ -282,6 +289,8 @@ impl Agent {
                         kind,
                         since: rfc3339(r.since),
                         worktree: r.worktree.as_ref().map(|p| p.display().to_string()),
+                        step: r.step.as_ref().map(|(line, _)| line.clone()),
+                        step_at: r.step.as_ref().map(|(_, at)| rfc3339(*at)),
                     }
                 })
                 .collect(),
@@ -395,6 +404,10 @@ impl Agent {
             let what = r.task.as_deref().unwrap_or("messages");
             let at = r.worktree.as_deref().map(|w| format!(" in {w}")).unwrap_or_default();
             out.push_str(&format!("  ● {what}: run {} since {}{at}\n", r.run, clock(&r.since)));
+            if let Some(step) = &r.step {
+                let when = r.step_at.as_deref().and_then(|t| t.get(11..19)).unwrap_or("");
+                out.push_str(&format!("    → {step} ({when} UTC)\n"));
+            }
         }
         let mut inbox = vec![format!("{} unread", self.unread)];
         if !self.waiting.is_empty() {

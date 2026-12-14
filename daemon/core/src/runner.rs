@@ -18,13 +18,20 @@ use crate::config::{AgentConfig, Secret, fill_command};
 use crate::guard::Message;
 use crate::limit::{self, OutOfUsage};
 use crate::sandbox::{self, Writable};
-use crate::usage::{self, Usage};
+use crate::stream::{self, Step};
+use crate::usage::Usage;
 use crate::workspace::{self, Changes, Workspace};
 
 /// How often a live runtime's run is kept alive. The lease is ten minutes.
 pub const KEEPALIVE: Duration = Duration::from_secs(120);
 /// How long a runtime gets between SIGTERM and SIGKILL.
 pub const GRACE: Duration = Duration::from_secs(10);
+
+/// How often a run's new steps go to Copland (COPL-278): a burst of tool calls is one report, and
+/// Copland tells the owner's tabs no more often than this either.
+pub const STEPS_EVERY: Duration = Duration::from_secs(5);
+/// The most steps one report carries (`STEPS_KEPT`): Copland keeps no more than that anyway.
+const STEPS_SENT: usize = 20;
 
 /// How long the runtime's stdout is still read once it has exited: whatever it left running can
 /// hold the pipe open, and its result line came before it exited.
@@ -494,8 +501,61 @@ pub struct Launch<'a> {
     pub runtime_dir: &'a Path,
     /// A coding task's workspace: the run uses `code_command`, sandboxed, in the worktree.
     pub workspace: Option<&'a Workspace>,
+    /// Told each step the run takes as it takes it (COPL-279), for the status the box and the tray
+    /// show.
+    pub on_step: Option<&'a (dyn Fn(&Step) + Send + Sync)>,
     /// How its last files report is asked again while Copland is down (COPL-148).
     pub last_word: Backoff,
+}
+
+/// What the stdout reader hands the run's loop as it reads: a step, or what the run cost so far.
+enum Seen {
+    Step(Step),
+    Usage(Usage),
+}
+
+/// What the run's loop has to report to Copland (COPL-278): the steps since the last report and
+/// the latest usage, sent at most every `STEPS_EVERY`, and never again once Copland refuses one
+/// (the run is over, or Copland too old to take steps).
+#[derive(Default)]
+struct StepReports {
+    steps: Vec<Step>,
+    usage: Option<Usage>,
+    stopped: bool,
+}
+
+impl StepReports {
+    fn add(&mut self, seen: Seen) {
+        match seen {
+            Seen::Step(s) => {
+                self.steps.push(s);
+                /* Copland keeps the newest; the oldest unsent can go. */
+                if self.steps.len() > STEPS_SENT {
+                    self.steps.remove(0);
+                }
+            }
+            Seen::Usage(u) => self.usage = Some(u),
+        }
+    }
+
+    async fn send(&mut self, api: &Api, secret: &Secret, run_id: &str) {
+        if self.stopped || (self.steps.is_empty() && self.usage.is_none()) {
+            return;
+        }
+        let sent: Vec<_> = self.steps.iter().map(Step::sent).collect();
+        match api.run_steps(secret, run_id, &sent, self.usage.as_ref()).await {
+            Ok(_) => {
+                self.steps.clear();
+                self.usage = None;
+            }
+            Err(e) if e.is_refusal() => {
+                tracing::debug!(run = %short(run_id), "Copland takes no more steps for the run ({e})");
+                self.stopped = true;
+            }
+            /* Kept for the next report. */
+            Err(e) => tracing::debug!(run = %short(run_id), "reporting its steps: {e}"),
+        }
+    }
 }
 
 /// Where a run's output goes.
@@ -603,6 +663,7 @@ async fn supervise(
         state_dir,
         runtime_dir,
         workspace,
+        on_step,
         last_word,
     } = launch;
 
@@ -731,10 +792,15 @@ async fn supervise(
     };
     let pid = child.id();
     tracing::info!(run = %short(run_id), task = task_key, pid, log = %log.display(), "runtime started");
+    /* Its steps as they are read (COPL-279): to the status at once, to Copland every STEPS_EVERY. */
+    let (seen_tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
     let copier = child
         .stdout
         .take()
-        .map(|out| tokio::spawn(copy_stdout(out, stdout_log)));
+        .map(|out| tokio::spawn(copy_stdout(out, stdout_log, cwd.clone(), seen_tx)));
+    let mut steps = StepReports::default();
+    let mut step_report = interval_at(Instant::now() + STEPS_EVERY, STEPS_EVERY);
+    let mut reading = true;
 
     tokio::pin!(cancel);
     let deadline = Instant::now() + ceiling;
@@ -763,6 +829,17 @@ async fn supervise(
                     Err(e) => Exit::SpawnFailed(e.to_string()),
                 };
             }
+            got = seen.recv(), if reading => match got {
+                Some(Seen::Step(s)) => {
+                    if let Some(tell) = on_step {
+                        tell(&s);
+                    }
+                    steps.add(Seen::Step(s));
+                }
+                Some(u) => steps.add(u),
+                None => reading = false,
+            },
+            _ = step_report.tick(), if alive => steps.send(api, secret, run_id).await,
             _ = keepalive.tick(), if alive => {
                 match api.run(secret, run_id).await {
                     Ok(r) if r.stop => {
@@ -865,6 +942,16 @@ async fn supervise(
             }
         }
     }
+    /* Its last steps, read after it exited, go before its finish. */
+    while let Ok(s) = seen.try_recv() {
+        if let (Seen::Step(step), Some(tell)) = (&s, on_step) {
+            tell(step);
+        }
+        steps.add(s);
+    }
+    if alive {
+        steps.send(api, secret, run_id).await;
+    }
     /* The runtime is done, the run not yet finished: the last word on what the work changed. */
     if let Some(ws) = reported.filter(|_| alive) {
         if let Some((id, ws)) = reporting_on(api, agent, secret, run_id, task_id, ws).await {
@@ -932,12 +1019,21 @@ fn lane_task<'a>(run: &'a Run, story: &str, messages: &[String]) -> Option<&'a s
         .copied()
 }
 
-/// The runtime's stdout into the run log as it comes, a line at a time: its result line
-/// (`usage::read_line`) as the text it stands for and a `# usage:` line, everything else as it
-/// is. Returns the usage the result line said, when there was one.
-async fn copy_stdout(out: tokio::process::ChildStdout, mut log: File) -> Option<Usage> {
+/// The runtime's stdout into the run log as it comes, a line at a time (COPL-279): a streamed
+/// event (`stream::Reader`) as a line a person reads, each step as `[12:03:04] edit src/x.ts`,
+/// the model's text as it is, a tool's output never; the result line (`usage::read_line`) as the
+/// text it stands for and a `# usage:` line; anything else as it is. Each step, and what the run
+/// has cost so far, goes to `seen` as it is read. Returns the usage the result said, or for Codex
+/// what its turns said once its stream ends.
+async fn copy_stdout(
+    out: tokio::process::ChildStdout,
+    mut log: File,
+    cwd: PathBuf,
+    seen: tokio::sync::mpsc::UnboundedSender<Seen>,
+) -> Option<Usage> {
     use tokio::io::AsyncBufReadExt;
     let mut reader = tokio::io::BufReader::new(out);
+    let mut stream = stream::Reader::new(&cwd);
     let mut line = Vec::new();
     let mut usage = None;
     loop {
@@ -946,16 +1042,42 @@ async fn copy_stdout(out: tokio::process::ChildStdout, mut log: File) -> Option<
             Ok(0) | Err(_) => break,
             Ok(_) => {}
         }
-        let written = match std::str::from_utf8(&line).ok().and_then(usage::read_line) {
-            Some(r) => {
-                let w = writeln!(log, "{}\n# usage: {}", r.text.trim_end(), r.usage.line());
-                usage = Some(r.usage);
-                w
+        let Ok(text) = std::str::from_utf8(&line) else {
+            if let Err(e) = log.write_all(&line) {
+                tracing::warn!("writing the runtime's output to its log: {e}");
             }
-            None => log.write_all(&line),
+            continue;
         };
-        if let Err(e) = written {
-            tracing::warn!("writing the runtime's output to its log: {e}");
+        for event in stream.read(text, SystemTime::now()) {
+            let written = match event {
+                stream::Event::Result(r) => {
+                    let w = writeln!(log, "{}\n# usage: {}", r.text.trim_end(), r.usage.line());
+                    usage = Some(r.usage);
+                    w
+                }
+                stream::Event::Step(s) => {
+                    let w = writeln!(log, "{}", stream::log_line(&s));
+                    let _ = seen.send(Seen::Step(s));
+                    w
+                }
+                stream::Event::Text(t) | stream::Event::Note(t) => writeln!(log, "{t}"),
+                stream::Event::Quiet => Ok(()),
+                stream::Event::Plain => log.write_all(&line),
+            };
+            if let Err(e) = written {
+                tracing::warn!("writing the runtime's output to its log: {e}");
+            }
+        }
+        if let Some(u) = stream.live() {
+            let _ = seen.send(Seen::Usage(u));
+        }
+    }
+    if usage.is_none() {
+        if let Some(r) = stream.codex_result() {
+            if let Err(e) = writeln!(log, "# usage: {}", r.usage.line()) {
+                tracing::warn!("writing the runtime's output to its log: {e}");
+            }
+            usage = Some(r.usage);
         }
     }
     usage
@@ -1502,6 +1624,7 @@ mod tests {
                 state_dir: &scratch,
                 runtime_dir: &scratch,
                 workspace: None,
+                on_step: None,
                 last_word: Backoff::LAST_WORD,
             },
             shutdown,
@@ -1562,6 +1685,7 @@ mod tests {
                     state_dir: &scratch,
                     runtime_dir: &scratch,
                     workspace: None,
+                        on_step: None,
                         last_word: Backoff::LAST_WORD,
                 },
                 shutdown,
@@ -1664,6 +1788,7 @@ mod tests {
                     state_dir: &scratch,
                     runtime_dir: &scratch,
                     workspace: Some(&ws),
+                        on_step: None,
                         last_word: Backoff::LAST_WORD,
                 },
                 shutdown,
@@ -1754,6 +1879,7 @@ mod tests {
                     state_dir: &scratch,
                     runtime_dir: &scratch,
                     workspace: Some(&ws),
+                        on_step: None,
                         last_word: Backoff::LAST_WORD,
                 },
                 shutdown,
@@ -1807,6 +1933,7 @@ mod tests {
                 state_dir: &scratch,
                 runtime_dir: &scratch,
                 workspace: None,
+                on_step: None,
                 last_word: Backoff::LAST_WORD,
             },
             shutdown,
@@ -1853,6 +1980,7 @@ mod tests {
                 state_dir: &scratch,
                 runtime_dir: &scratch,
                 workspace: None,
+                on_step: None,
                 last_word: Backoff::LAST_WORD,
             },
             shutdown,
@@ -1928,6 +2056,7 @@ mod tests {
                         state_dir: scratch,
                         runtime_dir: scratch,
                         workspace: Some(&ws),
+                        on_step: None,
                         last_word: Backoff {
                             first: Duration::from_millis(1),
                             most: Duration::from_millis(1),
@@ -2017,6 +2146,7 @@ mod tests {
                 runtime_dir: &scratch,
                 workspace: Some(&ws),
                 /* Nothing answers at that url: give up on the last files report at once. */
+                on_step: None,
                 last_word: Backoff {
                     first: Duration::from_millis(1),
                     most: Duration::from_millis(1),
@@ -2257,6 +2387,7 @@ mod tests {
                 state_dir: &scratch,
                 runtime_dir: &scratch,
                 workspace: Some(&ws),
+                on_step: None,
                 last_word: Backoff {
                     first: Duration::from_millis(1),
                     most: Duration::from_millis(1),

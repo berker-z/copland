@@ -17,7 +17,7 @@
    lease so the tasks they held go back (COPL-97).
    ========================================================================== */
 
-import type { RunUsage, Spent } from "./types";
+import type { RunStep, RunUsage, Spent } from "./types";
 
 export const RUN_KINDS = ["supervised", "interactive"] as const;
 export type RunKind = (typeof RUN_KINDS)[number];
@@ -111,6 +111,86 @@ export function runUsage(value: unknown): RunUsage | null | undefined {
     fromHandoff: v.fromHandoff === true,
   };
 }
+
+/* ------------------------------------------------------------------ steps -- */
+
+/** How many of a run's steps Copland keeps (COPL-278): the newest, oldest dropped first. */
+export const STEPS_KEPT = 20;
+/** How long a step's tool name may be ("bash", "mcp__copland__claim_task"). */
+export const STEP_TOOL_MAX = 60;
+/** How long a step's target may be: a path, a command's first words, a PR number. Longer is cut, never refused. */
+export const STEP_TARGET_MAX = 80;
+/** A run on the same step this long reads as possibly stuck. */
+export const STEP_STUCK_MS = 10 * 60 * 1000;
+/** A supervised run that has sent no step this long after it started reads as possibly stuck. */
+export const NO_STEP_STUCK_MS = 5 * 60 * 1000;
+/** A run's steps tell its owner's tabs at most once in this long (POST /api/runs/:id/steps). */
+export const STEP_TELL_MS = 5 * 1000;
+
+/**
+ * A step's target as it is kept: on one line, trimmed, cut to
+ * STEP_TARGET_MAX with an ellipsis. It names what the tool worked on, never
+ * what came back, so cutting it loses nothing that matters.
+ */
+export function stepTarget(value: string): string | null {
+  const line = value.replace(/[\u0000-\u001f\u007f\s]+/g, " ").trim();
+  if (!line) return null;
+  return line.length > STEP_TARGET_MAX ? `${line.slice(0, STEP_TARGET_MAX - 1)}…` : line;
+}
+
+/**
+ * A step as sent (POST /api/runs/:id/steps, heartbeat's step): { tool,
+ * target?, at? }, or undefined when it can't be one. tool is 1 to
+ * STEP_TOOL_MAX of letters, digits, `_`, `-`, `.` and `:`; target any
+ * string, cut to size; at an ISO time, now when left out, and never later
+ * than now (a clock ahead is pulled back to it).
+ */
+export function parseStep(value: unknown, now = new Date().toISOString()): RunStep | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const v = value as Record<string, unknown>;
+  if (Object.keys(v).some((k) => k !== "tool" && k !== "target" && k !== "at")) return undefined;
+  if (typeof v.tool !== "string" || !/^[A-Za-z0-9_.:-]+$/.test(v.tool) || v.tool.length > STEP_TOOL_MAX) return undefined;
+  if (v.target !== undefined && v.target !== null && typeof v.target !== "string") return undefined;
+  let at = now;
+  if (v.at !== undefined && v.at !== null) {
+    if (typeof v.at !== "string" || Number.isNaN(Date.parse(v.at))) return undefined;
+    const iso = new Date(v.at).toISOString();
+    at = iso < now ? iso : now;
+  }
+  return { tool: v.tool, target: typeof v.target === "string" ? stepTarget(v.target) : null, at };
+}
+
+/** A run's kept steps with new ones added: in time order, the newest STEPS_KEPT, the same step at the same time once. */
+export function keepSteps(kept: RunStep[], added: RunStep[]): RunStep[] {
+  const seen = new Set<string>();
+  const all = [...kept, ...added]
+    .filter((s) => {
+      const key = `${s.at}\u0000${s.tool}\u0000${s.target ?? ""}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .sort((a, b) => a.at.localeCompare(b.at));
+  return all.slice(-STEPS_KEPT);
+}
+
+/**
+ * Whether a running run looks stuck (COPL-277): on the same step for
+ * STEP_STUCK_MS, or, for a supervised run, no step at all NO_STEP_STUCK_MS
+ * after it started. An interactive run that never sent a step is a chat
+ * session without the reporting, not stuck. An ended run is never stuck.
+ */
+export function runStuck(
+  r: { status: "running" | RunEnding | RunStatus; kind: RunKind; startedAt: string; stepAt: string | null },
+  now = Date.now(),
+): boolean {
+  if (r.status !== "running") return false;
+  if (r.stepAt) return Date.parse(r.stepAt) + STEP_STUCK_MS < now;
+  return r.kind === "supervised" && Date.parse(r.startedAt) + NO_STEP_STUCK_MS < now;
+}
+
+/** "edit src/x.ts": a step the way the app says it. */
+export const stepLine = (s: Pick<RunStep, "tool" | "target">) => (s.target ? `${s.tool} ${s.target}` : s.tool);
 
 /** Every token a run's model read or wrote: in, out, and both ways through the cache. */
 export const tokensOf = (u: Pick<RunUsage, "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheWriteTokens">) =>

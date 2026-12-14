@@ -158,6 +158,9 @@ export const ROUTE_COVERAGE: Record<string, Coverage> = {
   "POST /api/runs/current/news": { tools: ["heartbeat"] },
   "GET /api/runs/:id": { tools: ["whoami"] },
   "POST /api/runs/:id/finish": { tools: ["finish_run"] },
+  /* A run's steps (COPL-278): its launcher reports them as it streams its runtime's output; a hook can through heartbeat. */
+  "POST /api/runs/:id/steps": { tools: ["heartbeat"] },
+  "GET /api/tasks/:id/run": { tools: ["get_task"] },
   "POST /api/tasks/:id/claim": { tools: ["claim_task"] },
   "DELETE /api/tasks/:id/claim": { tools: ["release_task"] },
   "POST /api/messages/:id/claim": { tools: ["claim_message"] },

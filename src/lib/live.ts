@@ -52,6 +52,8 @@ const TOPIC_KEYS: Record<LiveTopic, QueryKey[]> = {
   admin: [KEYS.admin, KEYS.me],
   tokens: [KEYS.tokens],
   inbox: [KEYS.inbox],
+  /* A run's steps (COPL-278): the /wired pane's now-lines and an open task modal's run. */
+  runs: [KEYS.wired, KEYS.taskRunAll],
   /* The wired and nudge panes list your agents too. */
   agents: [KEYS.agents, KEYS.wired, KEYS.recipients],
   /* Handles and pictures show in boards, comments, history, the people page and the share search. */

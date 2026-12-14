@@ -300,7 +300,18 @@ The daemon's window keeps a copy of the table in `daemon/box/src/theme.rs`; add 
   `text-accent`: "berker-z/dev is working on this. It sees new comments
   at its next step." for a run whose runtime asks for them at every step
   (the heartbeat hook), "...when it next reads the task." for any other.
-  Nothing for a lapsed claim or a closed task.
+  Nothing for a lapsed claim or a closed task. For the run's owner it is
+  followed by the run's steps (COPL-278), indented behind a
+  `border-divider` rule: a `text-faint` head ("run 8f31 on wired · 12m · 14 steps
+  · $0.84 · …", then "· possibly stuck" in `text-red`), and one line per
+  step, newest first, the newest in `text-ink`, each with how long ago in
+  `text-faint`.
+- The /wired status strip's now-line for a running agent (COPL-278): its
+  name, a `text-yellow` ● (`text-red` when it looks stuck), the task, the
+  box in `text-faint`, the elapsed time, then the current step and how
+  long ago in `text-muted` (`text-red` when stuck, cut to 28 characters),
+  and the cost so far in `text-faint` (the tokens so far while a run says
+  no cost, as Claude Code does until it ends).
 - `src/features/wired/`: the /wired pane, the one place the app draws
   pixel art. `scene.ts` draws on a canvas in logo pixels (LogoMark's
   16-unit grid: the same rectangles, a 2×2 lamp on each head) and the
@@ -311,7 +322,10 @@ The daemon's window keeps a copy of the table in `daemon/box/src/theme.rs`; add 
   arms to done) and every list hangs under its pole on one row: todo
   centred, doing flush right with its pole, blocked centred, done flush
   left. Each list has a width from the scale and shows the longest line
-  form all its lines fit: doing drops its timer, then its agent; blocked
+  form all its lines fit: a live doing line is at its longest its now
+  (COPL-280: "COPL-276 dev · wired · 6m00 · edit setup.rs · 8s ago · $0.90",
+  the agent and the step in `text-red` when it looks stuck), then drops
+  the box and the cost, then the step, then its timer, then its agent; blocked
   its agent, then the ▲; done its ✓. Colours are the role variables, read with `getComputedStyle` and
   re-read when `<html>` changes theme; nothing is hard-coded. Wires are
   `muted` mixed into `surface`, tinted 30% toward the hue of where they

@@ -26,6 +26,7 @@ import type {
   Recipient,
   Task,
   TaskRead,
+  TaskRun,
   User,
   Wired,
 } from "@/domain/types";
@@ -42,6 +43,10 @@ export const KEYS = {
   taskOverlap: (boardId: string, taskId: string) => ["board", boardId, "overlap", taskId],
   /* The same: taking, queueing and letting go of the lock each announce the tasks on the board (COPL-230). */
   taskMerge: (boardId: string, taskId: string) => ["board", boardId, "merge", taskId],
+  /* Its own key, not the board's: its steps arrive as "runs" (COPL-278), a few seconds apart, and refetch only this.
+     The run holding the task is in the key, so a new claim reads it afresh. */
+  taskRun: (taskId: string, runId: string) => ["taskRun", taskId, runId],
+  taskRunAll: ["taskRun"],
   /* Also under its board's key, so whatever refetches the board refetches these with it. */
   boardClosed: (id: string) => ["board", id, "closed"],
   boardShell: (id: string) => ["board", id, "shell"],
@@ -219,6 +224,18 @@ export const useTaskOverlap = (boardId: string, taskId: string, enabled: boolean
     queryFn: () => api<TaskOverlapRead>(`/tasks/${taskId}/overlap`),
     enabled,
     refetchInterval: fallbackPoll(60_000),
+  });
+
+/**
+ * The run holding a task and its steps (GET /api/tasks/:id/run, COPL-278), for the task modal: only for
+ * the run's own principal or its owner, null for anyone else. Refetched when its steps arrive ("runs").
+ */
+export const useTaskRun = (taskId: string, runId: string | null) =>
+  useQuery({
+    queryKey: KEYS.taskRun(taskId, runId ?? ""),
+    queryFn: () => api<TaskRun>(`/tasks/${taskId}/run`),
+    enabled: runId !== null,
+    refetchInterval: fallbackPoll(30_000),
   });
 
 /** The merge locks of a board's repos that anyone holds or waits for (routes/mergeLock.ts, COPL-230). */

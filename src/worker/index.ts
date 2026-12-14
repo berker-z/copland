@@ -88,11 +88,13 @@ import {
   deleteMessageClaim,
   getCurrentRun,
   getRun,
+  getTaskRun,
   postClaim,
   postMessageClaim,
   postRun,
   postRunFinish,
   postRunNews,
+  postRunSteps,
 } from "./routes/runs";
 import { getInbox, postInboxDismiss, postInboxRead } from "./routes/inbox";
 import { getRecipients, postMessage } from "./routes/messages";
@@ -361,6 +363,9 @@ const api = new Router<Ctx>()
   .on("POST", "/api/runs/:id/finish", ({ request, env, viewer, changes }, { id }) =>
     postRunFinish(request, env, viewer, id, changes),
   )
+  /* What a run is doing (COPL-278): its launcher or heartbeat reports its steps; the task modal reads the holder's. */
+  .on("POST", "/api/runs/:id/steps", ({ request, env, viewer, changes }, { id }) => postRunSteps(request, env, viewer, id, changes))
+  .on("GET", "/api/tasks/:id/run", ({ env, viewer }, { id }) => getTaskRun(env, viewer, id))
   .on("POST", "/api/tasks/:id/claim", ({ env, viewer, changes }, { id }) => postClaim(env, viewer, id, changes))
   .on("DELETE", "/api/tasks/:id/claim", ({ env, viewer, changes }, { id }) => deleteClaim(env, viewer, id, changes))
   /* A message's claim (COPL-124): only its recipient's runs, like the inbox it sits in. */

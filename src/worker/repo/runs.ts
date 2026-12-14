@@ -10,8 +10,8 @@
    ========================================================================== */
 
 import { clientLabel } from "@/domain/clients";
-import { INTERACTIVE_LEASE_MS, leaseFor, runStatus, shortAccount, shortRunId, type RunEnding, type RunKind } from "@/domain/runs";
-import type { ApiAccess, Run, RunUsage } from "@/domain/types";
+import { INTERACTIVE_LEASE_MS, leaseFor, runStatus, runStuck, runUsage, shortAccount, shortRunId, type RunEnding, type RunKind } from "@/domain/runs";
+import type { ApiAccess, Run, RunStep, RunUsage } from "@/domain/types";
 import { randomToken, sha256Hex } from "../http";
 
 const NOW_SQL = `strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`;
@@ -254,12 +254,42 @@ interface RunRow {
   handed_off: number;
   handoff_asked_at: string | null;
   stop_at: string | null;
+  step_tool: string | null;
+  step_target: string | null;
+  step_at: string | null;
+  steps: string | null;
+  live_usage: string | null;
 }
+
+/** A run's kept steps (migrations/0051), oldest first; nothing for a run that sent none, or a column that won't parse. */
+export function storedSteps(json: string | null): RunStep[] {
+  if (!json) return [];
+  try {
+    const steps = JSON.parse(json) as unknown;
+    return Array.isArray(steps) ? (steps as RunStep[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** A run's live usage as kept (migrations/0051), or null. */
+export function storedUsage(json: string | null): RunUsage | null {
+  if (!json) return null;
+  try {
+    return runUsage(JSON.parse(json)) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** The current step from its three columns. */
+export const stepOf = (r: { step_tool: string | null; step_target: string | null; step_at: string | null }): RunStep | null =>
+  r.step_tool && r.step_at ? { tool: r.step_tool, target: r.step_target, at: r.step_at } : null;
 
 const RUN_SELECT = `
   SELECT r.id, r.user_id, r.client, r.kind, r.status, r.started_at, r.last_seen_at, r.ended_at, r.reason, r.host, r.account,
          r.input_tokens, r.output_tokens, r.cache_read_tokens, r.cache_write_tokens, r.cost_usd, r.turns, r.duration_ms, r.resumed,
-         r.from_handoff, r.handed_off, r.handoff_asked_at, r.stop_at,
+         r.from_handoff, r.handed_off, r.handoff_asked_at, r.stop_at, r.step_tool, r.step_target, r.step_at, r.steps, r.live_usage,
          (SELECT b.key || '-' || t.number FROM tasks t JOIN boards b ON b.id = t.board_id WHERE t.id = r.task_id) AS task,
          (SELECT group_concat(b.key || '-' || t.number)
             FROM task_claims c JOIN tasks t ON t.id = c.task_id JOIN boards b ON b.id = t.board_id
@@ -299,6 +329,10 @@ function toRun(row: RunRow): Run {
     handoffAskedAt: row.handoff_asked_at,
     stopAt: row.stop_at,
     stop: row.status === "running" && row.stop_at !== null && row.stop_at <= new Date().toISOString(),
+    step: stepOf(row),
+    steps: storedSteps(row.steps),
+    stuck: runStuck({ status: row.status, kind: row.kind, startedAt: row.started_at, stepAt: row.step_at }),
+    liveUsage: storedUsage(row.live_usage),
   };
 }
 

@@ -45,6 +45,29 @@ of it is in, the daemon runs as an always-on service on every machine.
       runtimes and an `[on ]`/`[off]` switch; one that would send a run home
       asks first, saying it hands off and is stopped within 15 minutes.
 
+### What a run is doing, live (COPL-277)
+
+- [x] The server keeps a run's steps (COPL-278, migration 0051):
+      `POST /api/runs/:id/steps` takes steps ({ tool, target, at }, never
+      output or contents) and live usage from the run's launcher, or from a
+      hook through the MCP's `heartbeat`; the run keeps its last 20 and its
+      current step. `GET /api/runs/:id` and `/api/wired` carry the step,
+      stuck and the cost so far, `GET /api/tasks/:id/run` the 20 steps for
+      the run's owner; /wired's status strip and the task modal show them;
+      the MCP's whoami and get_task too (checks/steps.check.ts).
+- [x] The daemon streams the runtime's output (COPL-279,
+      `daemon/core/src/stream.rs`): Claude Code with `stream-json --verbose`,
+      Codex with `exec --json`; the run log is written as it goes, a line a
+      step, and each step goes to Copland with the tokens so far. The box
+      and the tray put the current step on the agent's line, and
+      `copland-daemon tail <task or run>` follows a run's log.
+- [x] /wired's doing lines carry each live run's now when they fit (COPL-280:
+      box, elapsed, step and how long ago, cost), and the task modal's run
+      section its elapsed time and step count.
+- [ ] Existing `daemon.toml` files keep `--output-format json` until set up
+      again or edited, and show no steps till then. Claude Code says no cost
+      until a run ends, so /wired shows its tokens so far instead.
+
 ### Desk (proof of concept, COPL-246)
 
 A chat in the app, backed by a small model, that reads boards and steers

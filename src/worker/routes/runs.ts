@@ -7,6 +7,8 @@
      POST   /api/runs/current/news  { run, items }: what came in on its claimed tasks since it was last told
      GET    /api/runs/:id           the run, with what it has claimed
      POST   /api/runs/:id/finish    { status: completed | failed | cancelled, interrupted?, reason?, usage? }
+     POST   /api/runs/:id/steps     { steps?, usage? }: what it is doing, live (COPL-278)
+     GET    /api/tasks/:id/run      the run holding the task, with its steps, for its owner
      POST   /api/tasks/:id/claim    this run takes the task
      DELETE /api/tasks/:id/claim    this run lets it go
      POST   /api/messages/:id/claim     this run takes the message (COPL-124)
@@ -88,7 +90,12 @@ import { keysIn } from "@/domain/github";
 import { parseHostname } from "@/domain/hosts";
 import {
   ACCOUNT_CAP_MAX,
+  keepSteps,
   parseRunAccount,
+  parseStep,
+  STEP_TELL_MS,
+  STEP_TOOL_MAX,
+  STEPS_KEPT,
   RUN_ENDINGS,
   RUN_LEASE_MS,
   RUN_REASON_MAX,
@@ -102,7 +109,7 @@ import {
   type RunKind,
   type RunStartRefusal,
 } from "@/domain/runs";
-import type { MessageClaimed, RunNews, RunNewsItem, RunUsage, StartedRun, TaskClaim, Viewer } from "@/domain/types";
+import type { MessageClaimed, RunNews, RunNewsItem, RunStep, RunUsage, StartedRun, TaskClaim, TaskRun, Viewer } from "@/domain/types";
 import { personOf } from "../access";
 import type { Env } from "../env";
 import { badRequest, conflict, forbidden, json, notFound, nowIso, readJson } from "../http";
@@ -114,7 +121,7 @@ import { releaseRunLocks } from "./mergeLock";
 import { claimUntil, correctSweptStatement, finishRunStatements, findRun, interactiveRun, LIVE_CLAIM, recordUsageStatement } from "../repo/runs";
 import { bottomRank, eventStatement, findTask, listStages } from "../repo/tasks";
 import { enterRun, mint, RUN_PREFIX } from "../tokens";
-import { followStatements, requireAssignable, taskFor, written } from "./tasks";
+import { followStatements, requireAssignable, taskFor, taskIdOf, written } from "./tasks";
 
 const NO_TOKEN =
   "Claiming is for a connection with a token (an assistant, or whatever launches one); in the app, assign yourself and move the task instead.";
@@ -299,6 +306,79 @@ async function ownRun(db: D1Database, viewer: Viewer, id: string) {
 export async function getRun(env: Env, viewer: Viewer, id: string): Promise<Response> {
   const { userId: _userId, ...run } = await ownRun(env.DB, viewer, id);
   return json(run);
+}
+
+/**
+ * POST /api/runs/:id/steps { steps?, usage? } (COPL-278): what the run is
+ * doing, from its launcher, which reads its runtime's output as it streams,
+ * or from its heartbeat. Each step is { tool, target?, at? } (parseStep in
+ * domain/runs.ts): the tool and what on, never output or contents. The run
+ * keeps its newest STEPS_KEPT and the newest as its current step; `usage`
+ * is what it has cost so far (a finish's usage, cumulative), kept as its
+ * live usage until the finish's own. Only the run itself, through its own
+ * principal, and only while it is running; one that has ended answers 409.
+ * Like any call through the run it is also its keepalive. A step is no
+ * board's news: it tells only its owner's tabs (the run's person, or the
+ * agent's owner), on the `runs` topic, and at most once every STEP_TELL_MS
+ * per run, so a run in a burst of tool calls costs its owner one refetch a
+ * few seconds. Answers with the run.
+ */
+export async function postRunSteps(request: Request, env: Env, viewer: Viewer, id: string, changes: Changes): Promise<Response> {
+  const db = env.DB;
+  const body = await readJson(request);
+  if (Object.keys(body).some((k) => k !== "steps" && k !== "usage")) throw badRequest("Send `steps` and `usage`, nothing else");
+  const now = nowIso();
+  const sent = body.steps ?? [];
+  if (!Array.isArray(sent) || sent.length > STEPS_KEPT) throw badRequest(`\`steps\` must be a list of at most ${STEPS_KEPT} steps`);
+  const steps = sent.map((s) => parseStep(s, now));
+  if (steps.some((s) => s === undefined)) {
+    throw badRequest(`each step must be { tool, target?, at? }: tool 1 to ${STEP_TOOL_MAX} of letters, digits, \`_\`, \`-\`, \`.\` and \`:\`; target a string; at an ISO time`);
+  }
+  const usage = runUsage(body.usage);
+  if (usage === undefined) {
+    throw badRequest("`usage` must be { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd?, turns?, durationMs? }: what the run has cost so far");
+  }
+  const run = await ownRun(db, viewer, id);
+  if (run.status !== "running" && run.status !== "stale") throw conflict(`Run ${run.short} has ended; its steps are over`);
+  const kept = keepSteps(run.steps, steps as RunStep[]);
+  const step = kept.at(-1) ?? null;
+  const told = new Date(Date.now() - STEP_TELL_MS).toISOString();
+  const written = await db
+    .prepare(
+      `UPDATE runs SET steps = ?2, step_tool = ?3, step_target = ?4, step_at = ?5, live_usage = coalesce(?6, live_usage),
+              steps_told_at = CASE WHEN steps_told_at IS NULL OR steps_told_at <= ?7 THEN ?8 ELSE steps_told_at END
+        WHERE id = ?1 AND status = 'running' RETURNING steps_told_at`,
+    )
+    .bind(id, JSON.stringify(kept), step?.tool ?? null, step?.target ?? null, step?.at ?? null, usage ? JSON.stringify(usage) : null, told, now)
+    .first<{ steps_told_at: string }>();
+  if (!written) throw conflict(`Run ${run.short} has ended; its steps are over`);
+  if (written.steps_told_at === now && (steps.length || usage)) changes.notify([personOf(viewer)], "runs");
+  const { userId: _userId, ...shown } = await ownRun(db, viewer, id);
+  return json(shown);
+}
+
+/**
+ * GET /api/tasks/:id/run (COPL-278): the run holding the task right now,
+ * with its steps, for the task modal. Anyone on the board may ask, but only
+ * the run's own principal and, for an agent's run, its owner get it: what an
+ * agent is doing step by step is its owner's to watch, like its runs in
+ * settings. Anyone else, or a task no live run holds, gets { run: null }.
+ */
+export async function getTaskRun(env: Env, viewer: Viewer, id: string): Promise<Response> {
+  const db = env.DB;
+  const { task } = await taskFor(env, viewer, await taskIdOf(env, id), "viewer");
+  const me = personOf(viewer);
+  const held = await db
+    .prepare(
+      `SELECT c.run_id FROM task_claims c JOIN runs r ON r.id = c.run_id JOIN users u ON u.id = r.user_id
+        WHERE c.task_id = ?1 AND ${LIVE_CLAIM} AND (u.id = ?2 OR u.owner_id = ?3)`,
+    )
+    .bind(task.id, viewer.user.id, me)
+    .first<{ run_id: string }>();
+  const run = held ? await findRun(db, held.run_id) : null;
+  if (!run) return json({ run: null } satisfies TaskRun);
+  const { id: runId, short, kind, client, host, startedAt, lastSeenAt, step, steps, stuck, liveUsage } = run;
+  return json({ run: { id: runId, short, kind, client, host, startedAt, lastSeenAt, step, steps, stuck, liveUsage } } satisfies TaskRun);
 }
 
 /**

@@ -31,6 +31,11 @@ import {
   RUN_REASON_MAX,
   RUN_LEASE_MS,
   shortRunId,
+  STEP_STUCK_MS,
+  NO_STEP_STUCK_MS,
+  STEP_TARGET_MAX,
+  STEPS_KEPT,
+  stepLine,
   type ClaimRefusal,
   type MessageClaimRefusal,
 } from "@/domain/runs";
@@ -65,6 +70,7 @@ import {
   type StageCategory,
   type Task,
   type TaskClaim,
+  type TaskRun,
   type TaskWrite,
   type UploadedFile,
   type Viewer,
@@ -145,6 +151,16 @@ const messageClaim = (c: TaskClaim, handle: string) => ({ claimed_by: `@${handle
  */
 const HOOK_EVENTS = ["PostToolUse", "UserPromptSubmit"] as const;
 
+/** A run's now (COPL-278), as whoami and get_task show it: its current step and when, stuck, and what it has cost so far. */
+function runNow(run: Pick<Run, "step" | "stuck" | "liveUsage">) {
+  return {
+    step: run.step ? stepLine(run.step) : null,
+    ...(run.step ? { step_at: run.step.at } : {}),
+    ...(run.stuck ? { stuck: true } : {}),
+    ...(run.liveUsage ? { cost_so_far: { cost_usd: run.liveUsage.costUsd, turns: run.liveUsage.turns } } : {}),
+  };
+}
+
 /** What heartbeat tells a run that came in on its tasks: each comment quoted, and what to do about them. */
 /**
  * Copland's own word to a run whose box was turned off (COPL-264): hand off
@@ -178,7 +194,7 @@ export function newsText(items: RunNewsItem[]): string {
 
 const SUPPORTED_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 /** The tool interface's version, for serverInfo. Bump when tools change shape. */
-const SERVER_VERSION = "1.15.1";
+const SERVER_VERSION = "1.16.0";
 
 interface JsonRpcRequest {
   jsonrpc: "2.0";
@@ -962,7 +978,7 @@ const TOOLS: Tool[] = [
     name: "whoami",
     title: "Who am I",
     description:
-      "Who this connection acts as: a person (handle, email, whether they are an instance admin) or one of their agents (handle \"owner/name\" and agent_of, the person it acts for); the inbox's board key (for an agent, its owner's inbox if it was added there, else null), how many boards they are on, access (\"read and write\" or \"read-only\": a read-only connection cannot change anything), and run: the run this connection works in (id; kind, supervised when something launched you through it, interactive when claim_task made it for a chat session; status, since, the tasks it has claimed, and host: the machine its launcher started it on, when it said), or null when it has none yet (the first claim_task makes one).",
+      "Who this connection acts as: a person (handle, email, whether they are an instance admin) or one of their agents (handle \"owner/name\" and agent_of, the person it acts for); the inbox's board key (for an agent, its owner's inbox if it was added there, else null), how many boards they are on, access (\"read and write\" or \"read-only\": a read-only connection cannot change anything), and run: the run this connection works in (id; kind, supervised when something launched you through it, interactive when claim_task made it for a chat session; status, since, the tasks it has claimed, and host: the machine its launcher started it on, when it said; step, its current step in a line (\"edit src/x.ts\") and step_at, as its launcher or heartbeat reported it, or null; stuck: true when it looks stuck; cost_so_far { cost_usd, turns } while it runs, when its launcher said), or null when it has none yet (the first claim_task makes one).",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true },
     async run(_args, ctx) {
@@ -981,7 +997,15 @@ const TOOLS: Tool[] = [
         /* /api/me says what the token may do; a connection without one (none today) can do anything its roles allow. */
         access: me.access?.scope === "read" ? "read-only" : "read and write",
         run: run
-          ? { id: run.short, kind: run.kind, status: run.status, since: run.startedAt, claims: run.claims, ...(run.host ? { host: run.host } : {}) }
+          ? {
+              id: run.short,
+              kind: run.kind,
+              status: run.status,
+              since: run.startedAt,
+              claims: run.claims,
+              ...(run.host ? { host: run.host } : {}),
+              ...runNow(run),
+            }
           : null,
       };
     },
@@ -1148,7 +1172,8 @@ const TOOLS: Tool[] = [
     name: "get_task",
     title: "Get a task",
     description:
-      "One task in full: everything list_tasks returns (code and overlap included), plus the brief (markdown), created and updated times, its children (when it has any), and the comment thread (oldest first: by, at, text, edited when it was, kind \"handoff\" for a run's handoff and \"drift\" for Copland's drift notice (by Copland), and images [{ name, url }] when the comment has any; the url opens for a board member signed in to Copland). Use a key like CPL-12.",
+      `One task in full: everything list_tasks returns (code and overlap included), plus run_now when a run of yours (or, for a person, of one of their agents) holds it: { run, step (its current step in a line, \"edit src/x.ts\"), step_at, stuck (true when on the same step ${STEP_STUCK_MS / 60_000} minutes, or a launched run with no step ${NO_STEP_STUCK_MS / 60_000} minutes after it started), cost_so_far { cost_usd, turns } when its launcher said, steps (its last ${STEPS_KEPT}, newest first, each \"<time> <step>\") }; then the brief (markdown),` +
+      " created and updated times, its children (when it has any), and the comment thread (oldest first: by, at, text, edited when it was, kind \"handoff\" for a run's handoff and \"drift\" for Copland's drift notice (by Copland), and images [{ name, url }] when the comment has any; the url opens for a board member signed in to Copland). Use a key like CPL-12.",
     inputSchema: { type: "object", properties: { task: TASK }, required: ["task"], additionalProperties: false },
     annotations: { readOnlyHint: true },
     async run(args, ctx) {
@@ -1156,10 +1181,15 @@ const TOOLS: Tool[] = [
       /* Children closed long ago are with the rest of the history. */
       const listed = loaded.tasks.filter((t) => t.parentId === task.id).length;
       const detail = (loaded.progress[task.id]?.children ?? 0) > listed ? await withClosed(ctx, loaded) : loaded;
-      const comments = await ctx.call<Comment[]>("GET", `/api/tasks/${task.id}/comments`);
+      const [comments, held] = await Promise.all([
+        ctx.call<Comment[]>("GET", `/api/tasks/${task.id}/comments`),
+        /* What the run on it is doing (COPL-278): only its own principal and its owner get one. */
+        task.claim ? ctx.call<TaskRun>("GET", `/api/tasks/${task.id}/run`) : null,
+      ]);
       const children = detail.tasks.filter((t) => t.parentId === task.id);
       return {
         ...summarize(detail, task, ctx.origin),
+        ...(held?.run ? { run_now: { run: held.run.short, ...runNow(held.run), steps: [...held.run.steps].reverse().map((s) => `${s.at} ${stepLine(s)}`) } } : {}),
         brief: task.brief,
         created: task.createdAt,
         updated: task.updatedAt,
@@ -1516,10 +1546,14 @@ const TOOLS: Tool[] = [
   {
     name: "heartbeat",
     title: "Keep this session's claims alive",
-    description: `For a Claude Code hook, not for you to call: keeps this connection's run, and the tasks it has claimed, alive while you work in other tools. Any call to Copland does the same, so you never need it yourself. With event (the hook's event name, ${HOOK_EVENTS.join(" or ")}) it also brings in what came in on the tasks the run has claimed since it was last told: comments and mentions still unread in your inbox, each once, as the hook's additional context, so they reach you at your next step. Allowed on a read-only connection, where it does nothing. Returns an empty text when there is nothing new, so a hook adds nothing to the conversation.`,
+    description: `For a Claude Code hook, not for you to call: keeps this connection's run, and the tasks it has claimed, alive while you work in other tools. Any call to Copland does the same, so you never need it yourself. With event (the hook's event name, ${HOOK_EVENTS.join(" or ")}) it also brings in what came in on the tasks the run has claimed since it was last told: comments and mentions still unread in your inbox, each once, as the hook's additional context, so they reach you at your next step. With tool (and target), the hook reports the step the run just took (COPL-278): the tool's name and what it worked on (a path, a command's first words, a PR number; cut to ${STEP_TARGET_MAX} characters), never output or contents; it becomes the run's current step, which its owner sees on /wired and in the task, and a step it can't take is dropped without an error. A runtime whose launcher reports its steps (Copland's daemon) leaves tool out. Allowed on a read-only connection, where it does nothing. Returns an empty text when there is nothing new, so a hook adds nothing to the conversation.`,
     inputSchema: {
       type: "object",
-      properties: { event: { type: "string", description: "The hook's event name (hook_event_name)" } },
+      properties: {
+        event: { type: "string", description: "The hook's event name (hook_event_name)" },
+        tool: { type: "string", description: "The tool the run just used, as the runtime names it (tool_name)" },
+        target: { type: "string", description: "What it worked on: a path, a command's first words, a PR number. Never output or contents" },
+      },
       additionalProperties: false,
     },
     annotations: { readOnlyHint: true, idempotentHint: true },
@@ -1527,7 +1561,15 @@ const TOOLS: Tool[] = [
       const event = HOOK_EVENTS.find((e) => e === args.event);
       /* The renewing is the request's own touch (tokens.ts touchStatements); without an event, or a run to tell, this reads nothing. */
       const access = ctx.viewer.access;
-      if (!event || access?.scope === "read" || !(access?.runId ?? access?.interactiveRunId)) {
+      const runId = access?.runId ?? access?.interactiveRunId;
+      if (typeof args.tool === "string" && args.tool && runId && access?.scope !== "read") {
+        const step = { tool: args.tool, ...(typeof args.target === "string" ? { target: args.target } : {}) };
+        /* Best effort: a step it can't take (a tool name it refuses, a run that just ended) is no reason to fail the hook. */
+        await ctx.call("POST", `/api/runs/${runId}/steps`, { steps: [step] }).catch((error: unknown) => {
+          if (!(error instanceof CallError)) throw error;
+        });
+      }
+      if (!event || access?.scope === "read" || !runId) {
         await ctx.call("GET", "/api/runs/current");
         return "";
       }

@@ -254,6 +254,14 @@ export interface WiredTask {
   live: boolean;
   /** A live one's: the host its run started on (COPL-135), when its launcher named one. */
   host: string | null;
+  /** A live one's (COPL-278): its run's current step, or null when it has sent none. */
+  step: RunStep | null;
+  /** A live one's: its run looks stuck (runStuck in domain/runs.ts). */
+  stuck: boolean;
+  /** A live one's: what its run has cost so far, as its launcher last said, or null. */
+  costUsd: number | null;
+  /** A live one's: the tokens it has used so far, as its launcher last said, or null. Claude Code says no cost until it ends, so this is what shows then. */
+  tokens: number | null;
   /** Its stage's position and its rank there: todo and blocked go by board, then these (COPL-211, for re-sorting). */
   stage: number;
   rank: number;
@@ -619,6 +627,37 @@ export interface Run {
   stopAt: string | null;
   /** stopAt has passed with the run still going: its daemon stops it, as interrupted. */
   stop: boolean;
+  /** What it is doing now (COPL-278): its newest step, as its launcher or heartbeat reported it, or null. */
+  step: RunStep | null;
+  /** Its last steps, oldest first, at most STEPS_KEPT (domain/runs.ts). */
+  steps: RunStep[];
+  /** Running and on the same step too long, or a supervised run with no step yet too long after it started (runStuck). */
+  stuck: boolean;
+  /** What it has cost so far while it runs, as its launcher last reported with its steps, or null. usage is the final word. */
+  liveUsage: RunUsage | null;
+}
+
+/**
+ * One step of a run (COPL-278): the tool it used and what on, in one short
+ * line ("edit src/x.ts", "bash npm run check"). Never a command's output, a
+ * file's contents or anything else that could hold a secret.
+ */
+export interface RunStep {
+  /** The tool, as the runtime names it: "edit", "bash", "mcp__copland__claim_task". */
+  tool: string;
+  /** What it worked on, cut to STEP_TARGET_MAX: a path, a command's first words, a PR number. */
+  target: string | null;
+  at: string;
+}
+
+/**
+ * GET /api/tasks/:id/run (COPL-278): the run holding the task right now,
+ * with its steps, for the task modal. Only its principal and, for an
+ * agent's run, its owner see it; anyone else on the board gets null, as
+ * they do when no run holds the task.
+ */
+export interface TaskRun {
+  run: Pick<Run, "id" | "short" | "kind" | "client" | "host" | "startedAt" | "lastSeenAt" | "step" | "steps" | "stuck" | "liveUsage"> | null;
 }
 
 /** What one run cost, read from its runtime by its launcher (POST /api/runs/:id/finish, COPL-71). */

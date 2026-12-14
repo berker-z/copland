@@ -24,7 +24,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { SettingsPage } from "@/features/settings/SettingsModal";
-import { BOX_OFF_GRACE_MS } from "@/domain/runs";
+import { BOX_OFF_GRACE_MS, dollars, stepLine, tokenCount } from "@/domain/runs";
 import type { Wired, WiredTask } from "@/domain/types";
 import { send } from "@/lib/api";
 import { KEYS, useWired } from "@/lib/queries";
@@ -217,9 +217,27 @@ function Scene({ data, onOpen, instead }: { data: Wired; onOpen: (t: InboxTarget
   /* Each line's forms, longest first: the timer drops first, then the agent, then the mark. */
   const doingText = fitted(
     data.doing.slice(0, shown(data.doing.length, LINES)).map((t) => {
-      const agent: Part = [handle(t.agentId), t.live ? "text-yellow" : undefined];
+      const agent: Part = [handle(t.agentId), t.live ? (t.stuck ? "text-red" : "text-yellow") : undefined];
       const full: Part[] = t.live ? [[t.key], agent, [elapsed(t.since, now), "text-muted"]] : [[t.key], agent];
-      return [full, [[t.key], agent], [[t.key]]];
+      if (!t.live) return [full, full, full, [[t.key], agent], [[t.key]]];
+      /* Its now (COPL-280): the box, the current step and how long ago, the cost so far; dropped first when it doesn't fit. */
+      const dot: Part = ["·", "text-faint"];
+      const step: Part[] = t.step
+        ? [dot, [stepLine(t.step), t.stuck ? "text-red" : "text-muted"], [`${elapsed(t.step.at, now)} ago`, "text-faint"]]
+        : t.stuck
+          ? [dot, ["no step yet", "text-red"]]
+          : [];
+      const spent = t.costUsd !== null ? dollars(t.costUsd) : t.tokens !== null ? `${tokenCount(t.tokens)} tokens` : null;
+      const wide: Part[] = [
+        [t.key],
+        agent,
+        ...(t.host ? [dot, [t.host, "text-faint"] as Part] : []),
+        dot,
+        [elapsed(t.since, now), "text-muted"],
+        ...step,
+        ...(spent ? [dot, [spent, "text-faint"] as Part] : []),
+      ];
+      return [wide, [[t.key], agent, [elapsed(t.since, now), "text-muted"], ...step], full, [[t.key], agent], [[t.key]]];
     }),
     room.doing,
   );
@@ -265,9 +283,23 @@ function Scene({ data, onOpen, instead }: { data: Wired; onOpen: (t: InboxTarget
   const status: ReactNode[] = data.agents.map((a) => {
     if (a.paused) return <span key={a.id} className="text-faint">{a.name} paused</span>;
     const w = live.find((t) => t.agentId === a.id);
+    /* Its now-line (COPL-278): the task, the box, how long, its current step and how long ago, what it has cost so far. */
     return w ? (
-      <span key={a.id}>
-        {a.name} <span className="text-yellow">●</span> {w.key} {elapsed(w.since, now)}
+      <span key={a.id} title={w.stuck ? "possibly stuck: on the same step for 10 minutes, or no step yet" : undefined}>
+        {a.name} <span className={w.stuck ? "text-red" : "text-yellow"}>●</span> {w.key}
+        {w.host && <span className="text-faint"> @{w.host}</span>} {elapsed(w.since, now)}
+        {w.step && (
+          <span className={w.stuck ? "text-red" : "text-muted"}>
+            {" · "}
+            <span className="inline-block max-w-[28ch] truncate align-bottom">{stepLine(w.step)}</span> {elapsed(w.step.at, now)} ago
+          </span>
+        )}
+        {!w.step && w.stuck && <span className="text-red"> · no step yet</span>}
+        {w.costUsd !== null ? (
+          <span className="text-faint"> · {dollars(w.costUsd)}</span>
+        ) : (
+          w.tokens !== null && <span className="text-faint"> · {tokenCount(w.tokens)} tokens</span>
+        )}
       </span>
     ) : (
       <span key={a.id}>{a.name} ○</span>
