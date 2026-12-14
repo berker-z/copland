@@ -172,7 +172,9 @@ fn quote(messages: &[Message]) -> String {
 /// What a lane's prompt says of what it carries on from: the story it depends on (COPL-244), or
 /// its own earlier session that handed off mid-lane (COPL-245, `from` the story itself). The
 /// handoff is quoted as information from the board at a comment's trust, or it says there is none.
-fn carried_on(task_key: &str, handoff: Option<&crate::chain::Handoff>) -> String {
+/// `kept` is a worktree from before that `workspace::reconcile` had something to say about
+/// (COPL-295): its handoff may come from a session on another box.
+fn carried_on(task_key: &str, handoff: Option<&crate::chain::Handoff>, kept: bool) -> String {
     let Some(h) = handoff else {
         return String::new();
     };
@@ -182,6 +184,10 @@ fn carried_on(task_key: &str, handoff: Option<&crate::chain::Handoff>) -> String
             /* COPL-266: worked on elsewhere, and this worktree made from its branch as pushed. */
             format!(
                 " You are continuing {task_key} on this machine, which had no worktree for it: earlier sessions ran it on another of your owner's machines (its box was switched, or its worktree here is gone), and this worktree was made just now from its branch as it was pushed. Only pushed work carried over: anything its handoff calls uncommitted or unpushed stayed behind and is gone here, so redo it if it is still needed."
+            )
+        } else if kept {
+            format!(
+                " You are continuing {task_key} in a fresh session: an earlier session of it handed off, on this machine or another of your owner's, and this worktree stands as said above."
             )
         } else {
             format!(
@@ -221,6 +227,48 @@ fn carried_on(task_key: &str, handoff: Option<&crate::chain::Handoff>) -> String
     }
 }
 
+/// What the prompt says of how a worktree kept on this box stood against its branch as pushed
+/// (COPL-295, `workspace::reconcile`): what was done to it, or what was left for the run, which
+/// is never to reset, discard or force-push. `owner` is whom to ask when it can't tell.
+fn reconciled_note(task_key: &str, owner: &str, r: Option<&crate::workspace::Reconciled>) -> String {
+    use crate::workspace::Reconciled;
+    let short = |s: &str| s[..s.len().min(8)].to_string();
+    let never = "Never reset, discard, stash away or force-push work to make them agree.";
+    let ask = format!("if you can't tell which work should stay, comment on {task_key} with an @mention of @{owner} and move it to blocked.");
+    match r {
+        None => String::new(),
+        Some(Reconciled::FastForwarded { branch, from, to }) => format!(
+            " This worktree was kept on this machine from an earlier run, and {branch} has moved on since, pushed from elsewhere: it was clean and only behind, so it has been fast-forwarded from {} to {}, and the pushed work is here.",
+            short(from),
+            short(to)
+        ),
+        Some(Reconciled::Switched { from, to }) => format!(
+            " This worktree was kept on this machine from an earlier run ({}, with nothing of its own), and {to} was pushed for {task_key} from elsewhere since: it is on {to} now.",
+            from.as_deref().unwrap_or("detached")
+        ),
+        Some(Reconciled::Ahead { branch, ahead }) => format!(
+            " This worktree was kept on this machine from an earlier run, and {branch} here has {ahead} commit(s) that were never pushed: they are kept. Check they still belong (get_task and its handoff say what happened since) before you push them."
+        ),
+        Some(Reconciled::BehindDirty { branch, behind }) => format!(
+            " This worktree was kept on this machine from an earlier run, and {branch} as pushed has {behind} commit(s) it lacks, but it has uncommitted changes, so it was not updated. Look at `git status` and `git log HEAD..origin/{branch}`, commit what is still wanted, and bring the pushed work in with `git merge origin/{branch}`; {ask} {never}"
+        ),
+        Some(Reconciled::Diverged { branch, ahead, behind, dirty }) => format!(
+            " This worktree was kept on this machine from an earlier run, and {branch} here and as pushed have diverged: {ahead} commit(s) only here, {behind} only pushed{}. Nothing was changed. Bring them together with `git merge origin/{branch}` when both are wanted; {ask} {never}",
+            if *dirty { ", and uncommitted changes" } else { "" }
+        ),
+        Some(Reconciled::OtherBranch { branch, pushed, dirty }) => format!(
+            " This worktree was kept on this machine from an earlier run, on {} with {}, while {pushed} was pushed for {task_key} from elsewhere. Nothing was changed. Compare them (`git log origin/{pushed}`) and carry on from the one that holds the work; {ask} {never}",
+            branch.as_deref().unwrap_or("a detached HEAD"),
+            if *dirty { "uncommitted changes" } else { "commits of its own" }
+        ),
+    }
+}
+
+/// The owner's handle, from an agent's ("berker-z/dev" → "berker-z"); a person's own as it is.
+fn owner(handle: &str) -> &str {
+    handle.split('/').next().unwrap_or(handle)
+}
+
 /// The prompt the runtime starts with. Short: the MCP guide carries the rest, including how coding
 /// work is finished, so any runtime connected to Copland gets the same instructions. `messages` are
 /// a message run's, claimed for it; a run on a task has none (COPL-127).
@@ -236,7 +284,7 @@ pub fn prompt(
             /* A lead (COPL-87): an epic or story, or a task with children, is planned, not coded. */
             /* A lane (COPL-236): a story's tasks, one at a time, in one worktree, one PR each. */
             Some(ws) if ws.lane => format!(
-                "You are @{handle} running {task_key} as a lane: a story whose tasks you do yourself, one after another, in this one git worktree of {repo} (now on {branch}, {target} at {base}). Read {task_key} with get_task, and list its open tasks with list_tasks {{ parent: {task_key} }}, taking them in order: after the tasks each depends on (depends_on), then as they stand on the board. If it has none, plan them first as the copland guide's Leading section says, assigned to yourself, and then do them in this run. For each task in turn: claim_task it, then {each} Leave {task_key} open: it closes when its tasks are done. Before you end, write a handoff on {task_key} as the copland guide's Handoffs section says.{handoff} {TURN} {only}",
+                "You are @{handle} running {task_key} as a lane: a story whose tasks you do yourself, one after another, in this one git worktree of {repo} (now on {branch}, {target} at {base}). Read {task_key} with get_task, and list its open tasks with list_tasks {{ parent: {task_key} }}, taking them in order: after the tasks each depends on (depends_on), then as they stand on the board. If it has none, plan them first as the copland guide's Leading section says, assigned to yourself, and then do them in this run. For each task in turn: claim_task it, then {each} Leave {task_key} open: it closes when its tasks are done. Before you end, write a handoff on {task_key} as the copland guide's Handoffs section says.{reconciled}{handoff} {TURN} {only}",
                 repo = ws.repo,
                 branch = ws.branch,
                 target = ws.target,
@@ -256,7 +304,8 @@ pub fn prompt(
                     )
                 },
                 only = only_lane(task_key),
-                handoff = carried_on(task_key, ws.handoff.as_ref()),
+                handoff = carried_on(task_key, ws.handoff.as_ref(), ws.reconciled.is_some()),
+                reconciled = reconciled_note(task_key, owner(handle), ws.reconciled.as_ref()),
             ),
             Some(ws) if ws.read_only => format!(
                 "You are @{handle} leading {task_key}, which is work to plan into tasks, not to code. Your working directory is {repo} at {target} ({base}), read-only: read it to plan. Read {task_key} with get_task, and plan it as the copland guide's Leading section says: child tasks with parent {task_key}, depends_on where one needs another's result, each assigned. Leave {task_key} open: it closes when its children are done. {only}",
@@ -266,8 +315,9 @@ pub fn prompt(
                 only = only(task_key),
             ),
             Some(ws) => format!(
-                "You are @{handle} working on {task_key}, in a git worktree of {repo} on the branch {branch} (from {target} at {base}).{handoff} Read it with get_task, and work as the copland guide says, including its Code section on finishing coding work.{integrate} When you stop, leave the task in the right stage. {TURN} {only}",
-                handoff = carried_on(task_key, ws.handoff.as_ref()),
+                "You are @{handle} working on {task_key}, in a git worktree of {repo} on the branch {branch} (from {target} at {base}).{reconciled}{handoff} Read it with get_task, and work as the copland guide says, including its Code section on finishing coding work.{integrate} When you stop, leave the task in the right stage. {TURN} {only}",
+                handoff = carried_on(task_key, ws.handoff.as_ref(), ws.reconciled.is_some()),
+                reconciled = reconciled_note(task_key, owner(handle), ws.reconciled.as_ref()),
                 repo = ws.repo,
                 branch = ws.branch,
                 target = ws.target,
@@ -1249,6 +1299,7 @@ mod tests {
             after: None,
             handoff: None,
             lane: false,
+            reconciled: None,
         };
         let lead = prompt(
             "me/dev",
@@ -1358,6 +1409,7 @@ mod tests {
             after: None,
             handoff: None,
             lane: false,
+            reconciled: None,
         };
         let lead = Workspace {
             read_only: true,
@@ -1396,6 +1448,7 @@ mod tests {
             after: None,
             handoff: None,
             lane: false,
+            reconciled: None,
         };
         for p in [
             prompt_for("me/dev", "COPL-9", Brief::Work),
@@ -1466,6 +1519,7 @@ mod tests {
             after: None,
             handoff: None,
             lane: false,
+            reconciled: None,
         }
     }
 
@@ -2184,6 +2238,7 @@ mod tests {
             after: None,
             handoff: None,
             lane: true,
+            reconciled: None,
         };
         let p = prompt("me/dev", "COPL-227", Brief::Work, Some(&ws), &[]);
         assert!(p.starts_with("You are @me/dev running COPL-227 as a lane"), "{p}");
@@ -2278,6 +2333,50 @@ mod tests {
         assert!(!p.contains("in this worktree as it left it"), "{p}");
         let p = moved(None);
         assert!(p.contains("Only pushed work carried over") && p.contains("Its handoff can't be found"), "{p}");
+        /* COPL-295: a worktree kept here that came back from another box says how it stood and what was done. */
+        use crate::workspace::Reconciled;
+        let kept = |r: Reconciled| {
+            prompt(
+                "me/dev",
+                "COPL-227",
+                Brief::Work,
+                Some(&Workspace {
+                    reconciled: Some(r),
+                    handoff: Some(crate::chain::Handoff {
+                        from: "COPL-227".into(),
+                        text: Some("## Handoff\nfrom b".into()),
+                        pushed: false,
+                    }),
+                    ..ws.clone()
+                }),
+                &[],
+            )
+        };
+        let p = kept(Reconciled::FastForwarded {
+            branch: "copl-227-s".into(),
+            from: "aaaaaaaaaaaa".into(),
+            to: "bbbbbbbbbbbb".into(),
+        });
+        assert!(p.contains("fast-forwarded from aaaaaaaa to bbbbbbbb"), "{p}");
+        assert!(p.contains("on this machine or another of your owner's") && p.contains("\n> from b"), "{p}");
+        assert!(!p.contains("in this worktree as it left it") && !p.contains("Never reset"), "{p}");
+        for r in [
+            Reconciled::Diverged { branch: "copl-227-s".into(), ahead: 2, behind: 1, dirty: true },
+            Reconciled::BehindDirty { branch: "copl-227-s".into(), behind: 1 },
+            Reconciled::OtherBranch { branch: None, pushed: "copl-227-s".into(), dirty: false },
+        ] {
+            let p = kept(r);
+            for said in [
+                "Nothing was changed",
+                "Never reset, discard, stash away or force-push",
+                "comment on COPL-227 with an @mention of @me and move it to blocked",
+            ] {
+                assert!(p.contains(said) || said == "Nothing was changed" && p.contains("so it was not updated"), "{said:?} in {p}");
+            }
+        }
+        assert!(kept(Reconciled::Diverged { branch: "b".into(), ahead: 2, behind: 1, dirty: true }).contains("2 commit(s) only here, 1 only pushed, and uncommitted changes"));
+        assert!(kept(Reconciled::Ahead { branch: "b".into(), ahead: 3 }).contains("3 commit(s) that were never pushed: they are kept"));
+        assert!(kept(Reconciled::Switched { from: None, to: "copl-227-s".into() }).contains("(detached, with nothing of its own)"));
         let plain = prompt(
             "me/dev",
             "COPL-227",

@@ -46,6 +46,11 @@ board doc "orchestration hardening, later".
       failed or interrupted run's task is retried while ready, after a
       doubling wait (1 to 30 minutes); the ready list pages (`after`), up to
       four pages a poll. Reproduced first in the daemon's tests.
+- [x] Work coming back to a box reconciles its kept worktree (COPL-295):
+      clean and only behind its branch as pushed, it is fast-forwarded;
+      ahead is kept; diverged or dirty is left as it was and the prompt says
+      how to bring them together, never by reset or force-push. Tested on
+      real temporary remotes with two boxes.
 
 ### Which box runs each agent (COPL-262)
 
