@@ -17,6 +17,9 @@
    (COPL-183, for the box): the hosts its daemon reported, the latest
    first, which are live now, and whether it is live on two at once
    (agentHosts in hosts.ts); a live task says the host its run started on.
+   Each host also says whether its owner turned it on (COPL-263), when it
+   last reported and the runtimes it can start, for the pane's switches
+   (COPL-267).
    It writes nothing, so it notifies
    nobody; the pane refetches on the board topic, which every task move,
    claim and run ending already sends to everyone on the board, the owner
@@ -91,7 +94,13 @@ export async function getWired(env: Env, viewer: Viewer, url?: URL): Promise<Res
       handle: a.handle,
       name: a.name,
       paused: a.paused_at !== null,
-      hosts: (hosts.get(a.id)?.hosts ?? []).map((h) => ({ hostname: h.hostname, live: h.live })),
+      hosts: (hosts.get(a.id)?.hosts ?? []).map((h) => ({
+        hostname: h.hostname,
+        live: h.live,
+        on: h.on,
+        lastReportedAt: h.lastReportedAt,
+        runtimes: h.capabilities.runtimes.filter((r) => r.onPath && r.loggedIn).map((r) => r.name),
+      })),
       liveOnTwoHosts: hosts.get(a.id)?.liveOnTwoHosts ?? false,
     })),
     todo: [],
