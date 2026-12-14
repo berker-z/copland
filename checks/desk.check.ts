@@ -11,7 +11,8 @@
 import { d1, sqlite } from "./worker.ts";
 
 const { mayMessage } = await import("../src/domain/messages.ts");
-const { DESK_NAME, deskViewer, ensureDesk, findDesk, joinDeskBoards } = await import("../src/worker/repo/desk.ts");
+const { DESK_NAME, deskJoins, deskViewer, ensureDesk, findDesk, joinDeskBoards } = await import("../src/worker/repo/desk.ts");
+const { deskAsked } = await import("../src/domain/desk.ts");
 const { requireBoard } = await import("../src/worker/access.ts");
 const { Changes } = await import("../src/worker/live.ts");
 const { parseName } = await import("../src/worker/routes/agents.ts");
@@ -85,9 +86,22 @@ t("a board its owner isn't on is not there", await throws(() => requireBoard(rea
 db.exec(`DELETE FROM board_members WHERE board_id = 'b1' AND user_id = '${made.id}'`);
 db.exec(`INSERT INTO boards (id, name, key, created_by) VALUES ('b5', 'New', 'NEW', 'sam'); INSERT INTO board_members (board_id, user_id, role) VALUES ('b5', 'sam', 'owner');`);
 const later = await joinDeskBoards(real, made, new Changes());
-t("later it joins boards the owner joined since", later.join(",") === "b5");
-t("a board it was taken off stays without it", !(db.prepare(`SELECT 1 FROM board_members WHERE board_id = 'b1' AND user_id = ?`).get(made.id)));
+t("later it joins boards the owner joined since, and is put back on one it was taken off (COPL-256)", later.sort().join(",") === "b1,b5");
+t("so it is on every board its owner is on", !!db.prepare(`SELECT 1 FROM board_members WHERE board_id = 'b1' AND user_id = ?`).get(made.id));
 t("nothing new, nothing joined", (await joinDeskBoards(real, made, new Changes())).length === 0);
+db.exec(`INSERT INTO boards (id, name, key, created_by) VALUES ('b6', 'Six', 'SIX', 'sam'); INSERT INTO board_members (board_id, user_id, role) VALUES ('b6', 'sam', 'owner');`);
+await deskJoins(real, "sam", new Changes());
+t("a board its owner makes or joins gets it at once (deskJoins)", !!db.prepare(`SELECT 1 FROM board_members WHERE board_id = 'b6' AND user_id = ?`).get(made.id));
+
+/* What Desk acts on (COPL-256): its owner's mentions and messages, nobody else's. */
+const sams = { id: "sam", handle: "sam" };
+const mention = { source: "inbox" as const, at: "2026-12-14T07:14:21.949Z", kind: "mentioned", task_id: "t", actor: "sam", actor_id: "sam", key: "COPL", number: 31, text: "@sam/desk close this out", item_id: "i1" };
+const asked = deskAsked(mention, sams);
+t("its owner's mention is a request, naming the card and how to answer", !!asked && asked.includes("COPL-31") && asked.includes("close this out") && asked.includes("comment_on_task"));
+t("someone else's mention stays news", deskAsked({ ...mention, actor: "ada", actor_id: "ada" }, sams) === null);
+const msg = deskAsked({ ...mention, kind: "message", key: null, number: null, task_id: null, message_id: "m1" }, sams);
+t("its owner's message is answered with send_message", !!msg && msg.includes('reply_to: "m1"'));
+t("other news is never a request", deskAsked({ ...mention, source: "comment", kind: "comment" }, sams) === null);
 
 db.exec(`UPDATE agents SET paused_at = '2026-12-14' WHERE user_id = '${made.id}'`);
 t("a paused Desk has no viewer, so it can't act", (await deskViewer(real, made)) === null);

@@ -33,6 +33,7 @@ import { boardNotes, listDocs } from "../repo/docs";
 import { listRepos } from "../repo/github";
 import { boardTasks, boardTasksIn, CLOSED_PAGE, closedTasks, listLabels, listStages } from "../repo/tasks";
 import { avatarUrl, findUserByEmail, findUserById, type UserRow } from "../repo/users";
+import { deskJoins } from "../repo/desk";
 import { createInvite } from "./admin";
 import { ownerOf } from "./agents";
 
@@ -146,6 +147,8 @@ export async function postBoard(request: Request, env: Env, viewer: Viewer, chan
     }),
   );
   changes.notify([viewer.user.id], "boards");
+  /* Desk is on every board its owner is on (COPL-256). */
+  await deskJoins(env.DB, viewer.user.id, changes);
   return getBoard(env, viewer, id).then((r) => new Response(r.body, { status: 201, headers: r.headers }));
 }
 
@@ -266,6 +269,7 @@ export async function postMember(
   )
     .bind(id, user.id, role)
     .run();
+  if (user.kind === "person") await deskJoins(env.DB, user.id, changes);
   changes.board(await boardAudience(env.DB, id), { board: id }, "boards");
   return json({ added: true }, { status: 201 });
 }

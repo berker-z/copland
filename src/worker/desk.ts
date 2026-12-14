@@ -40,6 +40,7 @@ import { createAI } from "agents/models/pi-ai";
 import {
   DESK_TOOLS,
   DESK_WRITES,
+  deskAsked,
   deskNewsText,
   NEWS_IN_PROMPT,
   NEWS_KEPT,
@@ -62,6 +63,7 @@ import { apiCaller } from "./integrations";
 import { Changes, forwardToDesk } from "./live";
 import { runTool, toolDefinitions } from "./mcp";
 import { deskNews, deskViewer, ensureDesk, findDesk, joinDeskBoards } from "./repo/desk";
+import { nowIso } from "./http";
 import { findUserById } from "./repo/users";
 import { asVia } from "./tokens";
 
@@ -292,8 +294,10 @@ export class Desk extends DurableObject<Env> {
    * the owner's boards to a task it doesn't watch costs only a storage read
    * here. An inbox change, or one naming a watched task, reads what
    * happened since the last news (repo/desk.ts deskNews), keeps a line per
-   * thing and sends the news to every open pane. It never runs the model;
-   * the model sees the latest news in its prompt next time it is asked.
+   * thing and sends the news to every open pane. A mention or message from
+   * its owner is a request (COPL-256): it is put to the model as a turn of
+   * its own, and its inbox item marked read. Anything else never runs the
+   * model, which sees the latest news in its prompt next time it is asked.
    * One at a time, so two events never tell the same thing twice.
    */
   async hear(event: LiveEvent): Promise<void> {
@@ -317,9 +321,37 @@ export class Desk extends DurableObject<Env> {
       .map(({ row, text, i }) => ({ id: `${Date.parse(row.at)}-${i}`, at: Date.parse(row.at), text }));
     const news = [...(await this.news()), ...fresh].slice(-NEWS_KEPT);
     await this.ctx.storage.put({ news, "news-since": rows[rows.length - 1].at });
+    await this.actOn(rows);
     if (!fresh.length) return;
     const message = { type: "news", lines: news } as const;
     for (const socket of this.ctx.getWebSockets()) this.send(socket, message);
+  }
+
+  /** Its owner's mentions and messages among `rows`, each put to the model, and their inbox items marked read. */
+  private async actOn(rows: DeskNews[]): Promise<void> {
+    const who = await this.who();
+    const owner = who ? await findUserById(this.env.DB, who.userId) : null;
+    if (!owner) return;
+    const asked = rows.flatMap((row) => {
+      const text = deskAsked(row, owner);
+      return text && row.item_id ? [{ text, item: row.item_id }] : [];
+    });
+    if (!asked.length) return;
+    await this.env.DB.prepare(`UPDATE inbox_items SET read_at = ?2 WHERE id IN (SELECT value FROM json_each(?1)) AND read_at IS NULL`)
+      .bind(JSON.stringify(asked.map((a) => a.item)), nowIso())
+      .run();
+    await this.watch();
+    for (const { text } of asked) await this.harness.submit(text);
+  }
+
+  /**
+   * Called by deskOn (COPL-256) whenever its owner opens the app: whose Desk
+   * it is and the origin its links point at, as the pane's socket says, so it
+   * can act on a mention before the pane was ever opened.
+   */
+  async setup(userId: string, origin: string, deskId: string): Promise<void> {
+    await this.ctx.storage.put({ user: userId, origin, desk: deskId });
+    if (!(await this.ctx.storage.get("news-since"))) await this.ctx.storage.put("news-since", new Date().toISOString());
   }
 
   /** The latest news, for the model: it hears of things only when it is next asked. */
@@ -416,6 +448,25 @@ export class Desk extends DurableObject<Env> {
   override async webSocketClose(socket: WebSocket, code: number): Promise<void> {
     socket.close(code === 1005 || code === 1006 ? 1000 : code, "bye");
   }
+}
+
+/**
+ * Desk on for a person (COPL-256), whenever they open the app (GET
+ * /api/live, from a tab): their Desk agent made if they have none, put on
+ * every board they are on, its hub passing it what it hears, and its object
+ * told whose it is. Quietly nothing when it can't be: a disabled person, or
+ * an agent of theirs already called desk.
+ */
+export async function deskOn(env: Env, ctx: ExecutionContext, ownerId: string, origin: string): Promise<void> {
+  const owner = await findUserById(env.DB, ownerId);
+  if (!owner || owner.kind !== "person" || owner.disabled_at) return;
+  const desk = await ensureDesk(env.DB, owner).catch(() => null);
+  if (!desk) return;
+  const changes = new Changes();
+  await joinDeskBoards(env.DB, desk, changes);
+  changes.publish(env, ctx, null);
+  await forwardToDesk(env, desk.id, owner.id);
+  await env.DESK.get(env.DESK.idFromName(owner.id)).setup(owner.id, origin, desk.id);
 }
 
 /**

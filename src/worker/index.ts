@@ -35,7 +35,7 @@ import type { Env } from "./env";
 import { housekeep, hourlyTick } from "./housekeeping";
 import { purge } from "./purge";
 import { errorResponse, HttpError, notFound } from "./http";
-import { connectDesk } from "./desk";
+import { connectDesk, deskOn } from "./desk";
 import { Changes, connectLive } from "./live";
 import { Router, type Params } from "./router";
 import { deleteInvite, getInvites, getUsers, patchUser, postInvite } from "./routes/admin";
@@ -153,7 +153,13 @@ const api = new Router<Ctx>()
   .on("GET", "/api/avatars/:id", ({ env, viewer }, { id }) => getAvatar(env, viewer, `avatars/${id}`))
   /* Not mine(grant): an agent's token lands in the agent's own hub and
      hears only what is sent to the agent (live.ts). */
-  .on("GET", "/api/live", ({ request, env, url, viewer }) => connectLive(request, env, url, viewer))
+  .on("GET", "/api/live", ({ request, env, ctx, url, viewer }) => {
+    /* A person's tab: Desk is on for them, on every board they are on (COPL-256). */
+    if (!viewer.access && viewer.user.kind === "person") {
+      ctx.waitUntil(deskOn(env, ctx, viewer.user.id, url.origin).catch((error: unknown) => console.warn("turning Desk on", error)));
+    }
+    return connectLive(request, env, url, viewer);
+  })
   /* Desk's chat (desk.ts, COPL-253): a person's own, in the app only, never a token. */
   .on("GET", "/api/desk/live", mine(null, ({ request, env, url, viewer, ctx }) => connectDesk(request, env, ctx, url, viewer)))
   /* Not mine(grant): an agent's inbox is its own, not its owner's. */

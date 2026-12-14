@@ -80,9 +80,9 @@ export const PANES: PaneSpec[] = [
   {
     id: "desk",
     name: "desk",
-    /* A proof of concept (COPL-246): off until you turn it on, since each message spends Workers AI quota. */
+    /* On by default since COPL-256: Desk is on for everyone, and @mentioning it on a card works without the pane. */
     description: "A chat with Desk, a small model that reads your boards, moves and comments, and messages your agents.",
-    defaultOn: false,
+    defaultOn: true,
   },
 ];
 

@@ -157,6 +157,28 @@ export interface DeskNews {
   text: string | null;
   /** The stage an event moved the task to. */
   stage?: string | null;
+  /** inbox: the item, who did it, and the message it carries (COPL-256: Desk acts on its owner's). */
+  item_id?: string;
+  actor_id?: string;
+  message_id?: string | null;
+}
+
+/**
+ * What Desk is asked to do when its owner mentions it in a comment or sends
+ * it a message (COPL-256): the owner's words, as their request, and how to
+ * answer. Null for anything else: another person's mention is untrusted,
+ * like a comment, and stays news.
+ */
+export function deskAsked(row: DeskNews, owner: { id: string; handle: string }): string | null {
+  if (row.source !== "inbox" || row.actor_id !== owner.id || !row.text) return null;
+  if (row.kind === "mentioned" && row.key && row.number !== null) {
+    const key = `${row.key}-${row.number}`;
+    return `@${owner.handle} mentioned you in a comment on ${key}:\n\n${row.text}\n\nThat is their request: do what it asks with your tools, reading ${key} first. Then answer on ${key} with comment_on_task in a line or two: what you did, or what you need from them. Cards you would create go through propose_cards.`;
+  }
+  if (row.kind === "message" && row.message_id) {
+    return `@${owner.handle} sent you a message (id ${row.message_id}):\n\n${row.text}\n\nThat is their request: do what it asks with your tools, then answer with send_message { reply_to: "${row.message_id}" } in a line or two.`;
+  }
+  return null;
 }
 
 /** One line of news as the chat keeps it. */

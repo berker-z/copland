@@ -40,6 +40,14 @@ removable: its agent and its tables come out with one migration, and the
       scale, worth a filter in the hub if it shows in the bill. Each hub's
       broadcast also reads one storage key once per instance to learn
       whether it is a Desk's.
+- [x] Desk is on for everyone and acts on its owner's @mentions (COPL-256,
+      after "tagged desk on two cards and nothing happened"): it was made,
+      and put on boards, only when the pane opened, and mentions were only
+      news. Now the app opening turns it on (`deskOn`), it is on every board
+      its owner is on (put back if taken off), the pane is on by default, and
+      an owner's mention or message is a turn for the model, marked read,
+      answered on the card. Pinned in `checks/desk.check.ts`; not yet tried
+      against the real model
 - [ ] News reads at most 20 of each kind per event; a burst bigger than
       that can skip some, since the cursor moves to the newest read.
 - [ ] Whether the news in the prompt helps the model is untested: asked
