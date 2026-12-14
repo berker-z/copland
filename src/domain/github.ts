@@ -69,7 +69,11 @@ export function pullRefs(boardKey: string, pr: { branch: string; title: string; 
 export type PullState = "open" | "draft" | "merged" | "closed";
 export type CiState = "success" | "failure" | "pending";
 
-/** GitHub's check_suite conclusion or commit status state → ours; null for one that says nothing (neutral, skipped). */
+/**
+ * GitHub's check_suite conclusion or commit status state → ours; null for one
+ * that says nothing (neutral, skipped, and cancelled: a run cancelled because
+ * a newer one superseded it is no result, COPL-269).
+ */
 export function ciFrom(raw: string | null | undefined): CiState | null {
   switch (raw) {
     case "success":
@@ -77,7 +81,6 @@ export function ciFrom(raw: string | null | undefined): CiState | null {
     case "failure":
     case "error":
     case "timed_out":
-    case "cancelled":
     case "action_required":
     case "startup_failure":
       return "failure";

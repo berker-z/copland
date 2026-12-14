@@ -215,9 +215,11 @@ interface Payload {
     head: { ref: string; sha: string };
     base?: { ref: string };
   };
-  check_suite?: { head_sha: string; conclusion: string | null };
+  check_suite?: { head_sha: string; conclusion: string | null; created_at?: string };
   sha?: string;
   state?: string;
+  /** A commit status's time. */
+  created_at?: string;
 }
 
 /** POST /api/github: a delivery from the App's webhook. No viewer; the signature is the only way in. */
@@ -258,8 +260,11 @@ export async function postWebhook(request: Request, env: Env, ctx: ExecutionCont
     if (event === "push") tasks = await onPush(env, hook, payload, now);
     else if (event === "pull_request") tasks = await onPull(env, hook, payload, now, changes);
     else if (event === "check_suite" && payload.action === "completed" && payload.check_suite) {
-      tasks = await onCi(env, hook, payload.check_suite.head_sha, payload.check_suite.conclusion, now);
-    } else if (event === "status" && payload.sha && payload.context !== DRIFT_CONTEXT) tasks = await onCi(env, hook, payload.sha, payload.state ?? null, now);
+      const suite = payload.check_suite;
+      tasks = await onCi(env, hook.id, suite.head_sha, suite.conclusion, suite.created_at ?? null, now);
+    } else if (event === "status" && payload.sha && payload.context !== DRIFT_CONTEXT) {
+      tasks = await onCi(env, hook.id, payload.sha, payload.state ?? null, payload.created_at ?? null, now);
+    }
     touched ||= tasks.length > 0;
     /* The tasks whose code changed, bumped after their write: a board read
        between the two has the write already and reads it again, never misses
@@ -340,6 +345,7 @@ export function upsertCode(
      ON CONFLICT (task_id, repo_id, kind, name) DO UPDATE SET
        title = excluded.title, url = excluded.url, state = excluded.state, ref = excluded.ref,
        ci = CASE WHEN excluded.head_sha IS NULL OR task_code.head_sha IS excluded.head_sha THEN task_code.ci ELSE NULL END,
+       ci_at = CASE WHEN excluded.head_sha IS NULL OR task_code.head_sha IS excluded.head_sha THEN task_code.ci_at ELSE NULL END,
        head_sha = coalesce(excluded.head_sha, task_code.head_sha),
        base_ref = coalesce(excluded.base_ref, task_code.base_ref),
        updated_at = excluded.updated_at`,
@@ -384,6 +390,7 @@ export async function onPush(env: Env, hook: HookRow, payload: Payload, now: str
     env.DB.prepare(
       `UPDATE task_code SET state = ?3,
          ci = CASE WHEN ?4 IS NULL OR head_sha IS ?4 THEN ci ELSE NULL END,
+         ci_at = CASE WHEN ?4 IS NULL OR head_sha IS ?4 THEN ci_at ELSE NULL END,
          head_sha = coalesce(?4, head_sha), updated_at = ?5
         WHERE repo_id = ?1 AND kind = 'branch' AND name = ?2 RETURNING task_id`,
     ).bind(hook.id, branch, state, sha, now),
@@ -464,15 +471,27 @@ async function closeMerged(env: Env, hook: HookRow, taskIds: string[], changes: 
   }
 }
 
-async function onCi(env: Env, hook: HookRow, sha: string, raw: string | null, now: string): Promise<string[]> {
+/**
+ * A check suite or commit status on commit sha, started at `at` (null when
+ * GitHub didn't say). It lands only on the code whose head is that commit, so
+ * a report on an old head touches nothing. One state per commit, not per
+ * check: the latest report wins, except that a failure stays until a new
+ * commit, so one green check can't hide another's red. A report that started
+ * before the one recorded arrives late and changes nothing: a run superseded
+ * by a newer one doesn't turn a green commit red (COPL-269).
+ */
+export async function onCi(env: Env, repoId: string, sha: string, raw: string | null, at: string | null, now: string): Promise<string[]> {
   const ci = ciFrom(raw);
   if (!ci) return [];
-  /* One state per commit, not per check: the latest report wins, except that
-     a failure stays until a new commit, so one green check can't hide another's red. */
   const { results } = await env.DB.prepare(
-    `UPDATE task_code SET ci = CASE WHEN ci = 'failure' THEN ci ELSE ?3 END, updated_at = ?4 WHERE repo_id = ?1 AND head_sha = ?2 RETURNING task_id`,
+    `UPDATE task_code SET
+       ci = CASE WHEN ci = 'failure' THEN ci ELSE ?3 END,
+       ci_at = CASE WHEN ci = 'failure' THEN ci_at ELSE ?5 END,
+       updated_at = ?4
+     WHERE repo_id = ?1 AND head_sha = ?2 AND (?5 IS NULL OR ci_at IS NULL OR ci_at <= ?5)
+     RETURNING task_id`,
   )
-    .bind(hook.id, sha, ci, now)
+    .bind(repoId, sha, ci, now, at)
     .all<{ task_id: string }>();
   return [...new Set(results.map((r) => r.task_id))];
 }
