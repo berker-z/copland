@@ -327,7 +327,7 @@ pub fn module_lines(config: Option<&Path>, tray: bool, autostart: bool) -> Vec<S
 pub fn module_snippet(config: Option<&Path>, tray: bool, autostart: bool) -> String {
     let mut out = String::from(
         "# flake.nix\n\
-         inputs.copland.url = \"github:berker-z/copland?dir=daemon\";\n\
+         inputs.copland.url = \"github:berker-z/copland\";\n\
          \n\
          # your home-manager configuration\n\
          imports = [ inputs.copland.homeManagerModules.default ];\n",
@@ -1495,7 +1495,7 @@ mod tests {
             "{says}"
         );
         for line in [
-            "  inputs.copland.url = \"github:berker-z/copland?dir=daemon\";\n",
+            "  inputs.copland.url = \"github:berker-z/copland\";\n",
             "  imports = [ inputs.copland.homeManagerModules.default ];\n",
             "  services.copland.enable = true;\n",
             "  services.copland.configFile = \"/nonexistent/daemon.toml\";\n",

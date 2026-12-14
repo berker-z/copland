@@ -1,5 +1,9 @@
 {
-  # The daemon's package and dev shell.
+  # The daemon's package and dev shell. It sits at the top of the repo so it
+  # installs as plain `github:berker-z/copland`, but it builds from daemon/
+  # alone (the Rust workspace, its release/ files and nix/), plus the web
+  # app's favicon for the icon: a change to the web app leaves the package,
+  # and what Cachix holds for it, as they were.
   #
   # The package builds the three binaries, `copland-daemon` (headless),
   # `copland-box` (the GPUI window) and `copland-tray` (the daemon in a bar's
@@ -25,7 +29,8 @@
   # the headless daemon (`core`, `cli`) builds with plain cargo outside it.
   #
   # `homeManagerModules.default` runs the daemon (and the tray) as systemd
-  # user services from this package: `services.copland`, in nix/hm-module.nix.
+  # user services from this package: `services.copland`, in
+  # daemon/nix/hm-module.nix.
   description = "copland-daemon, copland-box and copland-tray, their home-manager module, and a dev shell for the GPUI box";
 
   # Pinned to revs, not just locked, so `nix flake update` cannot move them
@@ -37,8 +42,8 @@
   # nixpkgs above.
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/4d32be5ef474bfdd57d7074c70e61e1f029b62af";
   inputs.crane.url = "github:ipetkov/crane/692f7e9ef2ece8125b466f66f2af532b3edaed0d";
-  # For the checks only: the home-manager module (nix/hm-module.nix) is
-  # evaluated in a home configuration of its own (nix/checks.nix). Its
+  # For the checks only: the home-manager module (daemon/nix/hm-module.nix)
+  # is evaluated in a home configuration of its own (daemon/nix/checks.nix). Its
   # release-26.11 branch, to match the nixpkgs above, built with it. A user's
   # configuration brings its own home-manager; this one never reaches it.
   inputs.home-manager = {
@@ -47,8 +52,9 @@
   };
 
   # The release workflow (.github/workflows/box-release.yml) pushes both
-  # systems' packages to the copland Cachix cache, so `nix run` can download
-  # the box instead of compiling GPUI. Nix asks before using a substituter a
+  # systems' packages to the copland Cachix cache, so
+  # `nix run github:berker-z/copland` can download the box instead of
+  # compiling GPUI. Nix asks before using a substituter a
   # flake names; accept it once with `--accept-flake-config` (or run
   # `cachix use copland`).
   nixConfig = {
@@ -109,12 +115,16 @@
 
           # What both derivations share. The source is the workspace's Rust
           # files, Cargo.toml and Cargo.lock only (crane's filter), so
-          # neither target/ nor the README nor release/ reaches the build.
+          # neither target/ nor the README nor release/ reaches the build,
+          # and nothing outside daemon/ does: a change to the web app leaves
+          # the package as it was. Its name stays "source", as it was when
+          # this flake lived in daemon/, so the store paths (and Cachix)
+          # did not move with it.
           common = {
             pname = "copland-daemon";
-            version = (lib.importTOML ./Cargo.toml).workspace.package.version;
+            version = (lib.importTOML ./daemon/Cargo.toml).workspace.package.version;
             src = lib.cleanSourceWith {
-              src = ./.;
+              src = ./daemon;
               name = "source";
               filter =
                 path: type:
@@ -154,7 +164,7 @@
               COPLAND_BWRAP = "${pkgs.bubblewrap}/bin/bwrap";
 
               # A launcher entry and an icon, so it is an app on the desktop.
-              # The entry is release/copland-box.desktop, the same file the
+              # The entry is daemon/release/copland-box.desktop, the same file the
               # release tarballs carry, named for the box's Wayland app id /
               # X11 class, which is how compositors and docks match the window
               # to it. The icon is the web app's favicon, the Copland mark on
@@ -165,17 +175,17 @@
               # So does the daemon, which a workstation starts by hand from it
               # (`copland-daemon start`, with a Stop action; COPL-223).
               postInstall = ''
-                install -Dm644 ${./release/copland-box.desktop} $out/share/applications/copland-box.desktop
-                install -Dm644 ${./release/copland-tray.desktop} $out/share/applications/copland-tray.desktop
-                install -Dm644 ${./release/copland-daemon.desktop} $out/share/applications/copland-daemon.desktop
-                install -Dm644 ${./release/copland-daemon.service} $out/share/systemd/user/copland-daemon.service
+                install -Dm644 ${./daemon/release/copland-box.desktop} $out/share/applications/copland-box.desktop
+                install -Dm644 ${./daemon/release/copland-tray.desktop} $out/share/applications/copland-tray.desktop
+                install -Dm644 ${./daemon/release/copland-daemon.desktop} $out/share/applications/copland-daemon.desktop
+                install -Dm644 ${./daemon/release/copland-daemon.service} $out/share/systemd/user/copland-daemon.service
                 substituteInPlace $out/share/systemd/user/copland-daemon.service \
                   --replace-fail '%h/.local/bin/copland-daemon' "$out/bin/copland-daemon"
                 icons=$out/share/icons/hicolor
-                install -Dm644 ${../public/favicon.svg} $icons/scalable/apps/copland-box.svg
+                install -Dm644 ${./public/favicon.svg} $icons/scalable/apps/copland-box.svg
                 for n in 32 48 64 128 256; do
                   mkdir -p $icons/''${n}x''${n}/apps
-                  resvg -w $n -h $n ${../public/favicon.svg} $icons/''${n}x''${n}/apps/copland-box.png
+                  resvg -w $n -h $n ${./public/favicon.svg} $icons/''${n}x''${n}/apps/copland-box.png
                 done
               '';
 
@@ -249,14 +259,14 @@
       );
 
       homeManagerModules = {
-        copland = import ./nix/hm-module.nix { inherit mkCopland; };
+        copland = import ./daemon/nix/hm-module.nix { inherit mkCopland; };
         default = self.homeManagerModules.copland;
       };
 
       # The module evaluated against a stub package, so the check builds no
-      # GPUI (nix/checks.nix).
+      # GPUI (daemon/nix/checks.nix).
       checks = forAll (pkgs: {
-        home-manager-module = import ./nix/checks.nix {
+        home-manager-module = import ./daemon/nix/checks.nix {
           inherit pkgs home-manager;
           module = self.homeManagerModules.default;
         };

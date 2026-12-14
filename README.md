@@ -86,11 +86,11 @@ A box gets its tokens through a device login, so nobody copies a token around (`
 
 ### Setting up a machine to run agents
 
-Every machine you might work on runs the daemon all the time, and none of them does anything until you switch it on for an agent on /wired. On NixOS with home-manager, the flake in `daemon/` does the install:
+Every machine you might work on runs the daemon all the time, and none of them does anything until you switch it on for an agent on /wired. On NixOS with home-manager, the repo's flake does the install (it builds from `daemon/` only, so a web change leaves the package alone):
 
 ```nix
-# flake.nix inputs: pin a commit of main, and move the pin to update
-copland.url = "github:berker-z/copland/<commit>?dir=daemon";
+# flake.nix inputs: `nix flake update copland` takes the newest main
+copland.url = "github:berker-z/copland";
 
 # home-manager, with inputs.copland.homeManagerModules.default imported
 services.copland = {

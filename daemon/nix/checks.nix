@@ -1,4 +1,4 @@
-# `nix flake check ./daemon`: the home-manager module (hm-module.nix) in a
+# `nix flake check` (the repo's flake): the home-manager module (hm-module.nix) in a
 # minimal home configuration, and the units it renders read back (COPL-217).
 #
 # The package is a stub with the two binaries' names, so evaluating and
