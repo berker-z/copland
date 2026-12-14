@@ -6,9 +6,11 @@
 # changes none of them gets no run and no check from here; `ci` (ci.yml) is
 # the one that runs on every PR.
 #
-# `linux` runs the tests and lints. `macos` runs them on a Mac too, for its
-# sandbox (COPL-140), and installs its launchd agent (COPL-221). Both install
-# Codex, pinned, and require its sandbox tests (COPL-143), which run
+# `linux` runs the tests and lints. Nothing runs on a Mac here: the macOS job
+# (the Seatbelt sandbox, COPL-140, and the launchd install, COPL-221) went when
+# GitHub retired macos-14, and a box release builds the Mac binaries on
+# macos-15 without testing them (box-release.yml). It installs
+# Codex, pinned, and requires its sandbox tests (COPL-143), which run
 # `codex sandbox` with the policy the daemon gives Codex's runs: no model, no
 # account. `linux-install` installs the daemon as a user would, on the runner
 # and in Arch, Fedora and Ubuntu containers (COPL-220).
@@ -69,34 +71,6 @@ jobs:
         env:
           COPLAND_TEST_CODEX: "1"
         run: cargo test && cargo clippy --all-targets -- -D warnings
-
-  # The daemon on a Mac (COPL-140): its tests there run a command inside the
-  # Seatbelt sandbox that writes inside the worktree and fails outside it,
-  # which nobody can try on a real Mac.
-  macos:
-    runs-on: macos-14
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: daemon
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-      - run: npm i -g @openai/codex@0.159.2
-      - working-directory: daemon
-        env:
-          COPLAND_TEST_CODEX: "1"
-        run: cargo test && cargo clippy --all-targets -- -D warnings
-      # The launchd agent for real (COPL-221): installed into the runner's gui
-      # domain from ~/.local/bin, reinstalled, refused from a temporary dir,
-      # and uninstalled (release/check-launchd.sh).
-      - working-directory: daemon
-        run: cargo build -p copland-daemon && release/check-launchd.sh target/debug/copland-daemon
 
   # The Linux install as INSTALL-linux.txt has a user do it (COPL-220,
   # daemon/ci/install-flow.sh): the tarball's copy refused, the copy in

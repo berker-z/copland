@@ -150,7 +150,8 @@ jobs:
   macos:
     name: macOS arm64
     needs: version
-    runs-on: macos-14
+    # GitHub retired the macos-14 image.
+    runs-on: macos-15
     timeout-minutes: 60
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -164,7 +165,9 @@ jobs:
       # bindgen, which needs Xcode's libclang. Pin the Xcode it uses.
       - name: Select Xcode
         run: |
-          sudo xcode-select -s /Applications/Xcode_15.4.app
+          # The newest Xcode 16 on the image: macos-15 has no 15.4, which macos-14's release pinned.
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_16*.app | sort -V | tail -1)"
+          xcodebuild -version
           xcrun -sdk macosx metal --version
           xcrun -sdk macosx metallib --version 2>/dev/null || true
 

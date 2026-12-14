@@ -262,7 +262,8 @@ docs/DESIGN.md under Touch.
       package pushed to Cachix. Not yet run on GitHub; the cache, its
       secret and its key in `flake.nix` are still to set up, and the Mac
       build has never run on a Mac (its coding sandbox, Seatbelt, is
-      checked by CI on macos-14 only, COPL-140). Codex is the second runtime and has a sandbox of its own (COPL-143). Still to do:
+      was checked by CI on macos-14 until that image was retired, and is now
+      tested nowhere, COPL-140). Codex is the second runtime and has a sandbox of its own (COPL-143). Still to do:
       backoff for a runtime that keeps failing. Known gaps are in
       daemon/README.md.
 - [ ] Data export: everything a person has, as one download from settings.
@@ -966,9 +967,10 @@ docs/DESIGN.md under Touch.
   `/var/folders`, Downloads or a versioned dir is refused with the `ditto`
   to /Applications (or the copy to `~/.local/bin`) instead. Reinstalling
   over a stale plist names what it ran; `--check` reads the plist's
-  program back. CI's `macos-14` runner installs the agent into its
-  `gui/<uid>` domain, reinstalls, is refused from a temp dir and
-  uninstalls (`daemon/release/check-launchd.sh`). Not yet on a real Mac:
+  program back. `daemon/release/check-launchd.sh` installs the agent into
+  its `gui/<uid>` domain, reinstalls, is refused from a temp dir and
+  uninstalls; CI ran it on `macos-14` until that image was retired, and
+  nothing runs it now. Not yet on a real Mac:
   the agent starting at a real login, and the app's quarantine.
 - Waiting work starts when what it waits on closes (COPL-164): a write
   that closes or deletes the last open task a todo task depends on puts an
