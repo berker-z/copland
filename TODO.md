@@ -714,7 +714,18 @@ docs/DESIGN.md under Touch.
   that depends on a closed story takes its worktree (`workspace::lane_from`)
   and quotes its newest `## Handoff` comment in the prompt, at comment
   trust, reporting `fromHandoff`; the closed story's worktree is kept for
-  it. Mid-lane handoffs (a fresh session after `handoff: true`) are COPL-245
+  it
+- Mid-lane handoffs (COPL-245, daemon): a lane session that finished with
+  `handoff: true` and wrote a new `## Handoff` note is followed at once by
+  a fresh session on the story, in the same worktree and slot, quoting the
+  note; no strike, and the box says "handed off". No new note, or more than
+  `HANDOFFS_MAX` (5) in a row with no task closed, ends it as unfinished.
+  `resume_chains` stays only for the comparison with handoffs (COPL-190)
+- [ ] A lane ended for a bad handoff isn't put back by the daemon (its
+      runtime already finished the run, so its claims are gone); the
+      stranded-work sweep returns it to todo within the hour instead, with
+      no strike counted. Putting it back at once would need a route to fail
+      a finished run
 - Messages in the browser (COPL-108, for COPL-44): one line to message an
   agent on its settings page (saying it waits for the next run while one is
   going), a nudge in the task modal's header for your own agents on the

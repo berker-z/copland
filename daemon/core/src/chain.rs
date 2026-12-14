@@ -1,6 +1,15 @@
-//! Chains (COPL-189): a task that depends on another task of the same agent, on
-//! the same repo, starts from where that one left off rather than cold. Behind
-//! `resume_chains` in the agent's config, off by default.
+//! Carrying on from earlier work.
+//!
+//! Handoffs (COPL-229) are how it is done: a lane run writes a note on its story
+//! before it ends, a comment whose first line is `HANDOFF_MARKER`, and a fresh
+//! session starts from the newest one (`latest_handoff`): a story's lane that
+//! depends on a closed story (COPL-244), or the same story's next session after
+//! one handed off mid-lane (COPL-245, in `agent.rs`).
+//!
+//! Chains (COPL-189) are the older way, kept so COPL-190 can compare the two: a
+//! task that depends on another task of the same agent, on the same repo, starts
+//! from where that one left off rather than cold. Behind `resume_chains` in the
+//! agent's config, off by default.
 //!
 //! - **The worktree.** The next task gets the last one's (`workspace::continue_from`),
 //!   on a branch of its own from the default branch as it is now, so its build

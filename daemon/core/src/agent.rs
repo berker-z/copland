@@ -1581,6 +1581,63 @@ pub fn lane_unfinished<'a>(
         .map(|(t, _)| *t)
 }
 
+/// How many handoffs in a row a lane may make with no task of its story closed between them
+/// (COPL-245): past that, it is going round in circles, and the next is treated as unfinished.
+pub const HANDOFFS_MAX: u32 = 5;
+
+/// What a lane session that ended well did, by its run and its story (COPL-245).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Handed {
+    /// It didn't hand off, or its story is closed now: nothing to carry on.
+    No,
+    /// It handed off with a new handoff written: a fresh session carries on.
+    Continue,
+    /// It handed off without writing a new handoff on the story since it started.
+    NoNote,
+    /// It handed off once too often with no task closed in between (`HANDOFFS_MAX`).
+    TooMany,
+}
+
+/// Whether a lane session goes on in a fresh one (COPL-245): its run finished with `handoff`
+/// (`handed_off`), its story is still open, the story's newest handoff is another than when the
+/// session started (`before`, `after`: comment ids), and `streak`, the handoffs in a row with no
+/// task closed counting this one, is within `HANDOFFS_MAX`.
+pub fn handed(handed_off: bool, story_open: bool, before: Option<&str>, after: Option<&str>, streak: u32) -> Handed {
+    if !handed_off || !story_open {
+        Handed::No
+    } else if after.is_none() || after == before {
+        Handed::NoNote
+    } else if streak > HANDOFFS_MAX {
+        Handed::TooMany
+    } else {
+        Handed::Continue
+    }
+}
+
+/// How one session on a wake ended (COPL-245): over, or a lane that handed off and goes on in a
+/// fresh session on the same wake.
+enum Session {
+    Over(Done),
+    HandedOff(Wake),
+}
+
+/// Where a lane's story stood at one moment (COPL-245).
+#[derive(Debug, Clone)]
+struct StoryNow {
+    done: u32,
+    open: bool,
+    note: Option<crate::api::Comment>,
+}
+
+/// What the sessions of one wake's lane have done so far (COPL-245).
+#[derive(Debug, Default)]
+struct LaneSessions {
+    /// Handoffs in a row with no task of the story closed between them.
+    streak: u32,
+    /// Handed off at least once: the next session carries on from the story's own handoff.
+    continuing: bool,
+}
+
 /// What a run tells its loop when it is over.
 struct Done {
     wake: Wake,
@@ -1756,7 +1813,21 @@ impl RunCtx {
 
     /// One run on one task, start to finish: start it, claim, make the workspace when it is coding
     /// work, launch the runtime and wait for it, finish the run.
+    /// One wake's work: a session, and for a lane that hands off (COPL-245) the next one right
+    /// away, in the same slot, until a session ends another way.
     async fn work(self, me: &str, wake: Wake) -> Done {
+        let mut lanes = LaneSessions::default();
+        let mut wake = wake;
+        loop {
+            match self.session(me, wake, &mut lanes).await {
+                Session::Over(done) => return done,
+                Session::HandedOff(next) => wake = next,
+            }
+        }
+    }
+
+    /// One run on a wake: start it, claim, launch the runtime in its workspace, finish it.
+    async fn session(&self, me: &str, wake: Wake, lanes: &mut LaneSessions) -> Session {
         let key = wake.task_key.clone();
         tracing::info!(task = %key, items = wake.items.len(), "waking for {key}");
         let started = match self
@@ -1765,8 +1836,8 @@ impl RunCtx {
             .await
         {
             Ok(s) => s,
-            Err(e) if e.code() == Some(ACCOUNT_FULL) => return Done::full(wake, full_said(&e)),
-            Err(e) => return Done::failed(wake, format!("starting a run for {key}: {e}")),
+            Err(e) if e.code() == Some(ACCOUNT_FULL) => return Session::Over(Done::full(wake, full_said(&e))),
+            Err(e) => return Session::Over(Done::failed(wake, format!("starting a run for {key}: {e}"))),
         };
         let run_id = started.run.id.clone();
         let short = started.run.short.clone();
@@ -1804,18 +1875,18 @@ impl RunCtx {
                     }
                     let updated = self.updated_at(&wake.task_id).await;
                     self.summary(&short, &key, format!("skipped ({ending}): {e}"), false);
-                    return Done::ran(wake, updated, held);
+                    return Session::Over(Done::ran(wake, updated, held));
                 }
             },
             Err(e) => {
                 self.finish(&run_id, Ending::Interrupted, None, None).await;
                 self.update(|s| s.run_ended(&short));
-                return Done::failed(wake, format!("claiming {key}: {e}"));
+                return Session::Over(Done::failed(wake, format!("claiming {key}: {e}")));
             }
         };
 
         /* A coding task (its board has a repo, and the agent a code_command) runs in its workspace. */
-        let workspace = if brief == Brief::Work {
+        let mut workspace = if brief == Brief::Work {
             match self.workspace(&wake.task_id, &key).await {
                 Ok(ws) => ws,
                 Err(e) => {
@@ -1824,12 +1895,25 @@ impl RunCtx {
                     self.update(|s| s.run_ended(&short));
                     let updated = self.updated_at(&wake.task_id).await;
                     self.summary(&short, &key, format!("{ending}: no workspace ({e})"), true);
-                    return Done::ran(wake, updated, false);
+                    return Session::Over(Done::ran(wake, updated, false));
                 }
             }
         } else {
             None
         };
+        /* A lane (COPL-245): where its story stood, to tell a handoff from an ending; after one, the
+        next session carries on from the story's own handoff. */
+        let mut story_before = None;
+        if let Some(ws) = workspace.as_mut().filter(|ws| ws.lane && brief == Brief::Work) {
+            let now = self.story_now(&wake.task_id).await;
+            if lanes.continuing {
+                ws.handoff = Some(chain::Handoff {
+                    from: key.clone(),
+                    text: now.as_ref().and_then(|n| n.note.as_ref()).map(|c| c.text.clone()),
+                });
+            }
+            story_before = now;
+        }
         if let Some(ws) = &workspace {
             tracing::info!(run = %short, task = %key, dir = %ws.dir.display(), branch = %ws.branch, fresh = ws.fresh, "workspace ready");
             self.update(|s| s.run_worktree(&short, ws.dir.clone()));
@@ -1867,7 +1951,25 @@ impl RunCtx {
         let mut left = false;
         let lead = workspace.as_ref().is_some_and(|ws| ws.read_only);
         let lane = workspace.as_ref().is_some_and(|ws| ws.lane);
-        if brief == Brief::Work && ending == Ending::Completed && lane {
+        let verdict = match (&story_before, brief == Brief::Work && ending == Ending::Completed) {
+            (Some(before), true) => self.handed(&run_id, &wake.task_id, before, lanes).await,
+            _ => (Handed::No, 0),
+        };
+        let handed_off = verdict.0 == Handed::Continue;
+        if verdict.0 == Handed::Continue {
+            tracing::info!(run = %short, task = %key, "handed off; a fresh session carries on");
+            (lanes.streak, lanes.continuing) = (verdict.1, true);
+        } else if matches!(verdict.0, Handed::NoNote | Handed::TooMany) {
+            /* Its runtime finished the run itself, so nothing is put back here: the box says it failed, and
+            work left in doing with nobody on it goes back to todo within the hour (COPL-260). */
+            let why = match verdict.0 {
+                Handed::NoNote => "handed off without writing a handoff".to_string(),
+                _ => format!("handed off {} times in a row with no task closed", verdict.1),
+            };
+            tracing::warn!(run = %short, task = %key, "{why}; not carrying on");
+            (ending, how) = (Ending::Failed, format!("{UNFINISHED} ({why})"));
+            left = true;
+        } else if brief == Brief::Work && ending == Ending::Completed && lane {
             let pull_requests = workspace.as_ref().is_some_and(|ws| ws.pull_requests);
             if let Some(task) = self
                 .lane_left_going(&started.secret, &wake.task_id, &key, &run_id, pull_requests)
@@ -1923,21 +2025,68 @@ impl RunCtx {
         }
         /* Remembered whatever the ending, a ceiling included, so it isn't launched again for the same items. */
         let updated = self.updated_at(&wake.task_id).await;
+        let status = if handed_off { "handed off".to_string() } else { status };
         self.ran(&run_id, &short, &key, status, &ended, &runtime, left);
         self.update(|s| s.run_ended(&short));
+        if handed_off {
+            return Session::HandedOff(wake);
+        }
         let runtime = Runtime::of(&ended);
         if let Runtime::OutOfUsage(_) = runtime {
             /* Not remembered: its items are still unread, and the run after the reset takes them. */
-            return Done {
+            return Session::Over(Done {
                 remember: None,
                 runtime,
                 ..Done::ran(wake, None, false)
-            };
+            });
         }
-        Done {
+        Session::Over(Done {
             runtime,
             ..Done::ran(wake, updated, false)
+        })
+    }
+
+    /// Where a lane's story stands (COPL-245): its leaf tasks done, whether it is open, and its
+    /// newest handoff. None when it can't be read.
+    async fn story_now(&self, task_id: &str) -> Option<StoryNow> {
+        let read = async {
+            let story = self.api.task(&self.agent.token, task_id).await?;
+            let comments = self.api.comments(&self.agent.token, &story.id).await?;
+            Ok::<_, ApiError>(StoryNow {
+                done: story.progress.as_ref().map_or(0, |p| p.done),
+                open: story.completed_at.is_none(),
+                note: chain::latest_handoff(&comments).cloned(),
+            })
+        };
+        match read.await {
+            Ok(now) => Some(now),
+            Err(e) => {
+                tracing::warn!(task = %task_id, "reading where the lane's story stands: {e}");
+                None
+            }
         }
+    }
+
+    /// Whether the lane session that just ended well handed off (`handed`), and the streak it would
+    /// make: one after a task of the story closed during it, one more than before otherwise.
+    async fn handed(&self, run_id: &str, task_id: &str, before: &StoryNow, lanes: &LaneSessions) -> (Handed, u32) {
+        let handed_off = match self.api.run(&self.agent.token, run_id).await {
+            Ok(run) => run.handed_off,
+            Err(e) => {
+                tracing::warn!(run = %run_id, "reading whether the run handed off: {e}");
+                false
+            }
+        };
+        if !handed_off {
+            return (Handed::No, 0);
+        }
+        let Some(now) = self.story_now(task_id).await else {
+            return (Handed::No, 0);
+        };
+        let streak = if now.done > before.done { 1 } else { lanes.streak + 1 };
+        let id = |n: &StoryNow| n.note.as_ref().map(|c| c.id.clone());
+        let (was, is) = (id(before), id(&now));
+        (handed(true, now.open, was.as_deref(), is.as_deref(), streak), streak)
     }
 
     /// The session a chain's next task resumes (COPL-189): the one the run on the task before it
@@ -2613,6 +2762,12 @@ mod tests {
         remote: std::sync::Mutex<Option<String>>,
         /// Each call's body, and the host it named in `x-copland-host`, in the order they came.
         sent: std::sync::Mutex<Vec<Sent>>,
+        /// The task is a story, so its run is a lane (COPL-245).
+        story: AtomicBool,
+        /// How many of its runs finish by handing off, the first ones (COPL-245).
+        handoffs: std::sync::atomic::AtomicU32,
+        /// Its newest handoff never changes, as if a run handed off without writing one.
+        same_note: AtomicBool,
     }
 
     impl Fake {
@@ -2682,7 +2837,9 @@ mod tests {
             if self.down.load(Ordering::SeqCst) {
                 return unavailable;
             }
-            let task = r#"{"id":"t1","key":"COPL-1","boardId":"b1","title":"one","updatedAt":"2026-10-04T23:00:00Z","completedAt":null}"#;
+            let level = if self.story.load(Ordering::SeqCst) { r#","level":"story""# } else { "" };
+            let task = format!(r#"{{"id":"t1","key":"COPL-1","boardId":"b1","title":"one","updatedAt":"2026-10-04T23:00:00Z","completedAt":null{level}}}"#);
+            let task = task.as_str();
             let run = |status: &str| format!(r#"{{"id":"run-1","short":"run1","status":"{status}","claims":[]}}"#);
             match call {
                 "GET /api/me" => (200, r#"{"user":{"id":"u-dev","kind":"agent","handle":"me/dev"},"access":{"scope":"write","via":"test","runId":null}}"#.into()),
@@ -2724,7 +2881,30 @@ mod tests {
                     r#"{"error":"conflict","code":"account_full","message":"2 runs going on account 3f2a91 (desk, server), at its cap of 2; start it once one ends"}"#.into(),
                 ),
                 "POST /api/runs" => (200, format!(r#"{{"run":{},"secret":"cplr_run"}}"#, run("running"))),
-                "GET /api/runs/run-1" => (200, run("running")),
+                "GET /api/runs/run-1" => {
+                    /* The first `handoffs` runs hand off: those that haven't been finished yet. */
+                    let finished = self.count("POST /api/runs/run-1/finish") as u32;
+                    let handed = finished < self.handoffs.load(Ordering::SeqCst);
+                    (
+                        200,
+                        format!(r#"{{"id":"run-1","short":"run1","status":"running","claims":[],"handedOff":{handed}}}"#),
+                    )
+                }
+                "GET /api/tasks/t1/comments" => {
+                    /* A new handoff each time it is read, unless it never changes. */
+                    let n = if self.same_note.load(Ordering::SeqCst) {
+                        0
+                    } else {
+                        self.count("GET /api/tasks/t1/comments")
+                    };
+                    let note = serde_json::json!([{
+                        "id": format!("h{n}"),
+                        "authorHandle": "me/dev",
+                        "text": format!("## Handoff\nnote {n}"),
+                        "createdAt": format!("2026-12-14T00:00:{n:02}Z"),
+                    }]);
+                    (200, note.to_string())
+                }
                 "PUT /api/hosts/self" => (
                     200,
                     r#"{"host":{"hostname":"test-host","firstReportedAt":"x","lastReportedAt":"x"}}"#.into(),
@@ -2928,6 +3108,119 @@ mod tests {
         })
         .await
         .expect("a finish landed")
+    }
+
+    /// COPL-245: a lane session that handed off goes on only with a handoff newer than when it
+    /// started, while its story is open, and for at most `HANDOFFS_MAX` in a row with no task
+    /// closed between them.
+    #[test]
+    fn a_handoff_carries_on_only_with_a_new_note_and_within_the_cap() {
+        assert_eq!(handed(false, true, None, Some("h1"), 1), Handed::No);
+        assert_eq!(handed(true, false, None, Some("h1"), 1), Handed::No, "its story closed: nothing to carry on");
+        assert_eq!(handed(true, true, None, Some("h1"), 1), Handed::Continue);
+        assert_eq!(handed(true, true, Some("h1"), Some("h2"), 2), Handed::Continue);
+        assert_eq!(handed(true, true, Some("h1"), Some("h1"), 1), Handed::NoNote);
+        assert_eq!(handed(true, true, None, None, 1), Handed::NoNote);
+        assert_eq!(handed(true, true, Some("h1"), Some("h2"), HANDOFFS_MAX), Handed::Continue);
+        assert_eq!(handed(true, true, Some("h1"), Some("h2"), HANDOFFS_MAX + 1), Handed::TooMany);
+    }
+
+    /// A plain git remote with one commit on main, under `root`, for a lane to work on.
+    fn bare_remote(root: &std::path::Path) -> PathBuf {
+        let _ = std::fs::remove_dir_all(root);
+        std::fs::create_dir_all(root).unwrap();
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.email=t@t", "-c", "user.name=t"])
+                .args(args)
+                .current_dir(dir)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        let seed = root.join("seed");
+        std::fs::create_dir_all(&seed).unwrap();
+        git(&seed, &["init", "--quiet", "-b", "main"]);
+        git(&seed, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+        let remote = root.join("remote.git");
+        git(root, &["clone", "--quiet", "--bare", "seed", "remote.git"]);
+        remote
+    }
+
+    /// A lane on a fake story whose first `handoffs` runs hand off, its runtime a script that keeps
+    /// each prompt in the worktree. The finishes that landed, the prompts, and the agent's last
+    /// run. None when the sandbox can't run here.
+    async fn lane_with_handoffs(name: &str, handoffs: u32, same_note: bool) -> Option<(Arc<Fake>, String, crate::state::RunSummary)> {
+        let root = std::env::temp_dir().join(format!("copland-handoff-{name}-{}", std::process::id()));
+        let remote = bare_remote(&root);
+        let fake = Arc::new(Fake::default());
+        *fake.remote.lock().unwrap() = Some(remote.display().to_string());
+        fake.story.store(true, Ordering::SeqCst);
+        fake.handoffs.store(handoffs, Ordering::SeqCst);
+        fake.same_note.store(same_note, Ordering::SeqCst);
+        let script = ["sh", "-c", "printf '%s\\n=====\\n' \"$1\" >> prompts.log", "sh", "{prompt}"];
+        let mut a = agent(&["true"], Some(&script));
+        a.code_dir = root.join("code");
+        if let Err(said) = sandbox::of(&a).probe() {
+            eprintln!("the sandbox doesn't work here; skipping: {said}");
+            let _ = std::fs::remove_dir_all(&root);
+            return None;
+        }
+        let l = Looping::start_agent(&fake.start(), name, a, false);
+        let sessions = if same_note { 1 } else { handoffs as usize + 1 };
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while fake.count("POST /api/runs/run-1/finish") < sessions
+                || l.state.borrow().agents[0].last_run.is_none()
+                || !l.state.borrow().agents[0].runs.is_empty()
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the lane's sessions ended");
+        /* A few more polls: nothing else starts. */
+        let polls = fake.count("GET /api/inbox");
+        while fake.count("GET /api/inbox") < polls + 3 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let last = l.state.borrow().agents[0].last_run.clone().unwrap();
+        l.stop().await;
+        let prompts = std::fs::read_to_string(root.join("code/work/COPL-1/prompts.log")).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&root);
+        Some((fake, prompts, last))
+    }
+
+    /// COPL-245: a lane session that hands off is no failure: a fresh one starts at once on the
+    /// same story in the same worktree, without waiting for a poll, its prompt carrying on from the
+    /// story's own newest handoff.
+    #[tokio::test]
+    async fn a_lane_that_hands_off_goes_on_in_a_fresh_session() {
+        let Some((fake, prompts, last)) = lane_with_handoffs("on", 1, false).await else {
+            return;
+        };
+        assert_eq!(fake.count("POST /api/runs"), 2, "two sessions");
+        let finishes: Vec<_> = fake.sent("POST /api/runs/run-1/finish").into_iter().map(|(b, _)| b.unwrap()).collect();
+        assert!(finishes.iter().all(|f| f["status"] == "completed"), "{finishes:?}");
+        let prompts: Vec<&str> = prompts.split("=====\n").filter(|p| !p.is_empty()).collect();
+        assert_eq!(prompts.len(), 2, "{prompts:?}");
+        assert!(!prompts[0].contains("mid-lane"), "{}", prompts[0]);
+        assert!(prompts[1].contains("You are continuing COPL-1 mid-lane, in a fresh session"), "{}", prompts[1]);
+        assert!(prompts[1].contains("\n> ## Handoff\n> note "), "{}", prompts[1]);
+        assert!(!last.failed && last.outcome == "completed", "{last:?}");
+    }
+
+    /// COPL-245: a handoff that wrote no new note on the story is treated as unfinished: no fresh
+    /// session, and the box says the run failed.
+    #[tokio::test]
+    async fn a_handoff_without_a_new_note_fails() {
+        let Some((fake, _, last)) = lane_with_handoffs("no-note", 1, true).await else {
+            return;
+        };
+        assert_eq!(fake.count("POST /api/runs"), 1, "no second session");
+        let finish = fake.sent("POST /api/runs/run-1/finish")[0].0.clone().unwrap();
+        assert_eq!(finish["status"], "failed", "{finish}");
+        assert!(finish["reason"].as_str().unwrap_or("").contains("handed off without writing a handoff"), "{finish}");
+        assert!(last.failed, "{last:?}");
     }
 
     /// COPL-178: a coding agent checks its boards' repos when it starts, says the one it can't

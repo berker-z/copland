@@ -209,6 +209,9 @@ impl BoardShell {
 pub struct ParentProgress {
     /// Its direct children, closed ones of any age included.
     pub children: u32,
+    /// Its leaf tasks done, at any depth (COPL-245: a lane's handoffs count from the last one).
+    #[serde(default)]
+    pub done: u32,
 }
 
 #[derive(Debug, Clone, Deserialize)]
