@@ -34,6 +34,12 @@ of it is in, the daemon runs as an always-on service on every machine.
       the handoff (COPL-266): a lane or coding task with no worktree on this
       box makes one on its branch as pushed, and its prompt quotes its newest
       handoff and says only pushed work carried over.
+- [x] The rollout's docs (COPL-268): README, daemon/README.md and
+      docs/DESIGN.md say boxes are off until turned on in Copland, so the
+      daemon runs as an always-on service everywhere.
+- [ ] `services.copland` with `autostart = true` on nixos, laptop and wired,
+      in the dotfiles (berker-z's to make; the change is on COPL-268), and a
+      box release with COPL-265 and COPL-266 in it (berker-z's to tag).
 - [x] The switches on /wired, under the power lines (COPL-267): each
       agent's boxes, live or greyed with when they were last seen, their
       runtimes and an `[on ]`/`[off]` switch; one that would send a run home
