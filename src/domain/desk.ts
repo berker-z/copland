@@ -279,6 +279,8 @@ interface PiMessage {
   toolCallId?: string;
   toolName?: string;
   isError?: boolean;
+  /** A model call's tokens, on its assistant message. `input` leaves out the cached part. */
+  usage?: { input?: number; cacheRead?: number; cacheWrite?: number };
 }
 export interface PiEntry {
   id: string;
@@ -319,6 +321,30 @@ export interface DeskLive {
   running: string[];
   /** Why the last run ended without an answer, when it did. */
   failure: string | null;
+  /** How full the context is: the prompt tokens of the last model call since the last new chat, or null before one. */
+  context: number | null;
+}
+
+/**
+ * gpt-oss-120b's context window (COPL-258), as the Agents SDK gives it to
+ * Pi. The pane shows how much of it the last call filled, and warns past
+ * half, so the person knows when "new chat" is worth pressing. Nothing is
+ * trimmed for them.
+ */
+export const DESK_CONTEXT_WINDOW = 128_000;
+export const contextFull = (tokens: number): boolean => tokens > DESK_CONTEXT_WINDOW / 2;
+
+/** Tokens compactly: 950, 12k, 128k. */
+const kilo = (n: number): string => (n < 1000 ? String(n) : `${Math.round(n / 1000)}k`);
+/** The pane's figure: "12k / 128k". */
+export const contextFigure = (tokens: number): string => `${kilo(tokens)} / ${kilo(DESK_CONTEXT_WINDOW)}`;
+
+/** The prompt tokens of a model call, cached ones included; null when it reported none. */
+function promptTokens(message: PiMessage): number | null {
+  const u = message.usage;
+  if (!u) return null;
+  const total = (u.input ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0);
+  return total > 0 ? total : null;
 }
 
 const textOf = (content: string | Part[]): string =>
@@ -366,9 +392,11 @@ export function deskLines(view: PiView | null): { lines: DeskLine[]; live: DeskL
   const calls = new Map<string, { tool: string; args: Record<string, unknown> }>();
   /** Proposal lines by call id, to settle when the call's result comes. */
   const proposals = new Map<string, number>();
+  let context: number | null = null;
   for (const entry of view?.entries ?? []) {
     if (entry.kind === "pi.reset") {
       lines.push({ kind: "note", id: entry.id, text: "New chat" });
+      context = null;
       continue;
     }
     for (const [i, message] of (entry.model ?? []).entries()) {
@@ -378,6 +406,7 @@ export function deskLines(view: PiView | null): { lines: DeskLine[]; live: DeskL
         const text = textOf(message.content);
         if (text) lines.push(entry.kind === "pi.user" ? { kind: "you", id, text, at } : { kind: "note", id, text, at });
       } else if (message.role === "assistant" && Array.isArray(message.content)) {
+        context = promptTokens(message) ?? context;
         for (const part of message.content) {
           if (part.type === "toolCall" && part.id) calls.set(part.id, { tool: part.name ?? "?", args: part.arguments ?? {} });
         }
@@ -435,6 +464,7 @@ export function deskLines(view: PiView | null): { lines: DeskLine[]; live: DeskL
       /* A proposal waiting for you isn't "running": its card says so. */
       running: (live.tools ?? []).filter((t) => t.status !== "done" && t.name !== PROPOSE_TOOL).map((t) => t.name),
       failure: live.run === undefined ? failure : null,
+      context,
     },
   };
 }

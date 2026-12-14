@@ -25,6 +25,9 @@
    then waits its turn: Pi answers it after the current run, unless a
    proposal is waiting, when it is the reply to that. "New chat"
    starts a fresh context (Pi's reset), which keeps each message cheap.
+   The header says how full the context is, from the last model call's
+   prompt tokens ("12k / 128k", COPL-258), yellow past half: the cue to
+   press it. Nothing is trimmed on its own.
 
    It is sized for a phone first: the pane has its own height (70% of the
    screen, at most 36rem) so the box stays in reach, and the list keeps to
@@ -34,7 +37,7 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { SquarePen } from "lucide-react";
-import { actionWhat, DESK_MESSAGE_MAX, type DeskLine } from "@/domain/desk";
+import { actionWhat, contextFigure, contextFull, DESK_CONTEXT_WINDOW, DESK_MESSAGE_MAX, type DeskLine } from "@/domain/desk";
 import { WidgetFrame } from "@/ui/WidgetFrame";
 import { useDesk } from "./useDesk";
 
@@ -183,10 +186,23 @@ export function DeskPane() {
   const waiting = live.busy && lines.some((l) => l.kind === "proposal" && l.state === "pending");
   const meta =
     status !== "open" ? (status === "connecting" ? "connecting…" : "offline") : waiting ? "waiting for you" : live.busy ? "working…" : undefined;
+  /* How full the context is, from the last model call: yellow past half, when a new chat is worth it. */
+  const context = live.context;
+  const full = context !== null && contextFull(context);
+  const figure =
+    context === null ? undefined : (
+      <span
+        className={full ? "text-yellow" : undefined}
+        title={`${context.toLocaleString()} of ${DESK_CONTEXT_WINDOW.toLocaleString()} tokens of context used by the last model call${full ? "; a new chat starts fresh" : ""}`}
+      >
+        {contextFigure(context)}
+      </span>
+    );
 
   return (
     <WidgetFrame
       title="/desk"
+      subtitle={figure}
       meta={meta}
       bodyClassName="!p-0 !overflow-hidden"
       controls={
