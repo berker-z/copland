@@ -15,12 +15,20 @@
    in characters from the scale, and each line shows the longest form that
    fits it, dropping the timer first and then the agent (the status strip
    under the scene keeps both).
+
+   Under the lists, outside the canvas (so the box's port of the scene is
+   untouched), each agent's boxes with their on/off switches (Boxes below,
+   COPL-267).
    ========================================================================== */
 
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { SettingsPage } from "@/features/settings/SettingsModal";
+import { BOX_OFF_GRACE_MS } from "@/domain/runs";
 import type { Wired, WiredTask } from "@/domain/types";
-import { useWired } from "@/lib/queries";
+import { send } from "@/lib/api";
+import { KEYS, useWired } from "@/lib/queries";
+import { when } from "@/ui/tone";
 import { useMediaQuery } from "@/ui/useMediaQuery";
 import { WidgetFrame } from "@/ui/WidgetFrame";
 import { OpenTask, type InboxTarget } from "../inbox/InboxPane";
@@ -297,11 +305,124 @@ function Scene({ data, onOpen, instead }: { data: Wired; onOpen: (t: InboxTarget
             ))}
         </div>
       </div>
+      {!instead && <Boxes data={data} />}
       {instead ?? (
         <div className="flex gap-2.5 items-center px-4 py-1.5 bg-bar text-muted whitespace-nowrap overflow-hidden">
           {status.flatMap((s, i) => (i ? [<span key={`sep${i}`}>{sep}</span>, s] : [s]))}
         </div>
       )}
+    </div>
+  );
+}
+
+type Agent = Wired["agents"][number];
+type Box = Agent["hosts"][number];
+
+/** A switch asked for, waiting on a yes when it would send a run home. */
+interface Asking {
+  agent: Agent;
+  box: Box;
+  on: boolean;
+  /** The live tasks on the box or boxes that would go off. */
+  running: WiredTask[];
+}
+
+/**
+ * Which box runs each agent (COPL-262), under the power lines: one row per
+ * box its daemon reported, live or greyed with when it was last seen, the
+ * runtimes it can start, and its switch. One is on at a time: turning one on
+ * turns the others off (PUT /api/agents/:id/hosts/:hostname, which the
+ * server does in one write). A switch that would take a box with a run going
+ * off asks first, saying the run is asked to hand off and is stopped after
+ * BOX_OFF_GRACE_MS. The rows come with GET /api/wired, which the "agents"
+ * topic refetches, so another tab's switch shows here too.
+ */
+function Boxes({ data }: { data: Wired }) {
+  /* How long a run asked to hand off has before its daemon stops it, in minutes. Not a
+     top-level constant: the box's port reads those (view.rs), and this is no list's. */
+  const GRACE_MIN = BOX_OFF_GRACE_MS / 60_000;
+  const queryClient = useQueryClient();
+  const [asking, setAsking] = useState<Asking | null>(null);
+  const [said, setSaid] = useState<{ agentId: string; text: string; error?: boolean } | null>(null);
+  const flip = useMutation({
+    mutationFn: ({ agent, box, on }: Omit<Asking, "running">) =>
+      send<{ askedToHandOff: number }>("PUT", `/agents/${agent.id}/hosts/${encodeURIComponent(box.hostname)}`, { on }),
+    onSuccess: ({ askedToHandOff }, { agent }) => {
+      /* This tab's own writes are not echoed back by the live socket. */
+      void queryClient.invalidateQueries({ queryKey: KEYS.wired });
+      void queryClient.invalidateQueries({ queryKey: KEYS.agents });
+      setSaid(
+        askedToHandOff > 0
+          ? { agentId: agent.id, text: `${askedToHandOff === 1 ? "its run is" : `${askedToHandOff} runs are`} asked to hand off, and stopped in ${GRACE_MIN} minutes at most` }
+          : null,
+      );
+    },
+    onError: (e, { agent }) => setSaid({ agentId: agent.id, text: e.message, error: true }),
+  });
+
+  const ask = (agent: Agent, box: Box, on: boolean) => {
+    /* What would go off: this box, or (turning it on) whichever other is on. */
+    const going = on ? agent.hosts.filter((h) => h.on && h.hostname !== box.hostname).map((h) => h.hostname) : [box.hostname];
+    const running = data.doing.filter((t) => t.live && t.agentId === agent.id && t.host !== null && going.includes(t.host));
+    setSaid(null);
+    if (running.length > 0) setAsking({ agent, box, on, running });
+    else flip.mutate({ agent, box, on });
+  };
+
+  return (
+    <div className="px-4 pb-3 flex flex-col gap-2">
+      {data.agents.map((agent) => (
+        <div key={agent.id}>
+          <div className="flex gap-2 items-baseline">
+            <span className="text-faint">boxes</span>
+            <span className="text-ink">{agent.name}</span>
+            {agent.hosts.length > 0 && !agent.hosts.some((h) => h.on) && <span className="text-yellow">all off: nothing runs</span>}
+          </div>
+          {agent.hosts.length === 0 && (
+            <p className="text-faint">none yet: a box lists itself here once its daemon starts</p>
+          )}
+          <ul>
+            {agent.hosts.map((box) => (
+              <li key={box.hostname} className="flex gap-x-2 items-baseline flex-wrap">
+                <span className={`min-w-0 truncate ${box.live ? "text-ink" : "text-faint"}`}>{box.hostname}</span>
+                {box.live ? <span className="text-green">live</span> : <span className="text-faint">seen {when(box.lastReportedAt)}</span>}
+                <span className={`truncate ${box.live ? "text-muted" : "text-faint"}`}>{box.runtimes.join(" ") || "no runtimes"}</span>
+                <span className="flex-1" />
+                <button
+                  role="switch"
+                  aria-checked={box.on}
+                  aria-label={`${agent.name} on ${box.hostname}`}
+                  disabled={flip.isPending}
+                  onClick={() => ask(agent, box, !box.on)}
+                  className={`tap hover:text-accent disabled:opacity-50 transition-colors ${box.on ? "text-green" : "text-muted"}`}
+                >
+                  [{box.on ? "on " : "off"}]
+                </button>
+              </li>
+            ))}
+          </ul>
+          {asking?.agent.id === agent.id && (
+            <p className="text-yellow mt-0.5">
+              {asking.running.map((t) => t.key).join(" ")} {asking.running.length === 1 ? "is" : "are"} running on{" "}
+              {[...new Set(asking.running.map((t) => t.host))].join(", ")}: asked to hand off at the next clean point, and
+              stopped after {GRACE_MIN} minutes at most.{" "}
+              <button
+                className="tap text-accent hover:underline"
+                onClick={() => {
+                  flip.mutate(asking);
+                  setAsking(null);
+                }}
+              >
+                {asking.on ? `switch to ${asking.box.hostname}` : `turn ${asking.box.hostname} off`}
+              </button>{" "}
+              <button className="tap text-muted hover:text-accent" onClick={() => setAsking(null)}>
+                keep it
+              </button>
+            </p>
+          )}
+          {said?.agentId === agent.id && <p className={`mt-0.5 ${said.error ? "text-red" : "text-muted"}`}>{said.text}</p>}
+        </div>
+      ))}
     </div>
   );
 }

@@ -276,8 +276,12 @@ export interface Wired {
     handle: string;
     name: string;
     paused: boolean;
-    /** The hosts its daemon reported (COPL-135), the latest report first, and which are live now. */
-    hosts: { hostname: string; live: boolean }[];
+    /**
+     * The hosts its daemon reported (COPL-135), the latest report first: which are live now, which one
+     * its owner turned on (COPL-263, at most one), when each last reported and the runtimes it can
+     * start there (on its PATH and logged in), for the pane's switches (COPL-267).
+     */
+    hosts: { hostname: string; live: boolean; on: boolean; lastReportedAt: string; runtimes: string[] }[];
     /** Live on two hosts at once, usually a forgotten daemon (AgentHost, Agent.liveOnTwoHosts). */
     liveOnTwoHosts: boolean;
   }[];

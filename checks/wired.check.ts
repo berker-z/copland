@@ -65,10 +65,10 @@ task("kims bots", "todo", ["bot"]);
 task("elsewhere", "todo", ["dev"], { board: "b2" });
 db.exec(`
   INSERT INTO runs (id, user_id, token_id, token_hash, client, status, started_at, last_seen_at, host) VALUES ('r1', 'ops', 'tok', 'hr', 'claude-code', 'running', '${ago(HOUR)}', '${ago(0)}', 'laptop');
-  INSERT INTO agent_hosts (user_id, hostname, version, capabilities, first_reported_at, last_reported_at) VALUES
-    ('ops', 'laptop', '0.3.0', '{"runtimes":[],"repos":[]}', '${ago(2 * HOUR)}', '${ago(HOUR)}'),
-    ('ops', 'server', '0.3.0', '{"runtimes":[],"repos":[]}', '${ago(2 * HOUR)}', '${ago(0)}'),
-    ('dev', 'old-box', '0.2.0', '{"runtimes":[],"repos":[]}', '${ago(48 * HOUR)}', '${ago(48 * HOUR)}');
+  INSERT INTO agent_hosts (user_id, hostname, version, capabilities, first_reported_at, last_reported_at, enabled) VALUES
+    ('ops', 'laptop', '0.3.0', '{"runtimes":[{"name":"claude","onPath":true,"loggedIn":true},{"name":"codex","onPath":true,"loggedIn":false}],"repos":[]}', '${ago(2 * HOUR)}', '${ago(HOUR)}', 1),
+    ('ops', 'server', '0.3.0', '{"runtimes":[],"repos":[]}', '${ago(2 * HOUR)}', '${ago(0)}', 0),
+    ('dev', 'old-box', '0.2.0', '{"runtimes":[],"repos":[]}', '${ago(48 * HOUR)}', '${ago(48 * HOUR)}', 0);
   INSERT INTO task_claims (task_id, run_id, user_id, claimed_at, claimed_until) VALUES ('claimed', 'r1', 'ops', '${ago(HOUR)}', '${ago(-HOUR)}');
 `);
 
@@ -93,9 +93,14 @@ t("a blocked task is on blocked", keys(wired.blocked) === "stuck");
 t("done inside the window is on done", keys(wired.done) === "recent" && wired.doneCount === 1);
 t("a task with two of sam's agents shows once, as the claimer's", all.filter((w) => w.title === "claimed").length === 1 && wired.doing[0].agentId === "ops");
 const [dev, ops] = wired.agents;
-t("an agent lists its hosts, the latest first, with which are live", JSON.stringify(ops?.hosts) === JSON.stringify([{ hostname: "server", live: true }, { hostname: "laptop", live: true }]));
+t("an agent lists its hosts, the latest first, with which are live", JSON.stringify(ops?.hosts.map((h) => [h.hostname, h.live])) === JSON.stringify([["server", true], ["laptop", true]]));
 t("live on two hosts at once is flagged", ops?.liveOnTwoHosts === true);
-t("a host it reported but isn't live on is not live, and one host is no warning", JSON.stringify(dev?.hosts) === JSON.stringify([{ hostname: "old-box", live: false }]) && !dev.liveOnTwoHosts);
+t("a host it reported but isn't live on is not live, and one host is no warning", JSON.stringify(dev?.hosts.map((h) => [h.hostname, h.live])) === JSON.stringify([["old-box", false]]) && !dev.liveOnTwoHosts);
+/* COPL-267: what the pane's switches need. */
+const [server, laptop] = ops?.hosts ?? [];
+t("a host says whether its owner turned it on", laptop?.on === true && server?.on === false && dev?.hosts[0]?.on === false);
+t("a host says when it last reported", Math.abs(Date.parse(dev?.hosts[0]?.lastReportedAt ?? "") - Date.parse(ago(48 * HOUR))) < 60_000);
+t("a host lists only the runtimes it can start", JSON.stringify(laptop?.runtimes) === JSON.stringify(["claude"]) && JSON.stringify(server?.runtimes) === "[]");
 t("a live task says its run's host", wired.doing[0]?.host === "laptop");
 t("a task no run holds says no host", wired.doing[1]?.host === null && wired.todo[0]?.host === null);
 for (const hidden of ["parked", "old", "dropped", "gone", "sams", "kims bots", "elsewhere"]) {
