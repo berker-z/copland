@@ -321,6 +321,9 @@ export async function getRun(env: Env, viewer: Viewer, id: string): Promise<Resp
  * one carries on: kept on the run as handedOff when this finish is the one
  * that ends it. Otherwise it finishes like any completed run: claims go,
  * tasks stay where they are, and nothing is put back or counted a strike.
+ * Except when its box was turned off (COPL-264, handoffAskedAt): no fresh
+ * session follows on that box, so what it held goes back to todo as for an
+ * interrupted run, no strike, where the box that is on picks it up.
  */
 export async function postRunFinish(request: Request, env: Env, viewer: Viewer, id: string, changes: Changes) {
   const db = env.DB;
@@ -361,6 +364,10 @@ export async function postRunFinish(request: Request, env: Env, viewer: Viewer, 
   const death = deathOf(body.status as RunEnding, body.interrupted === true);
   if (ended.meta.changes && started.kind === "supervised" && death) {
     await putBack(env, { id, userId: started.userId }, death, held, changes, reason);
+  } else if (ended.meta.changes && started.kind === "supervised" && body.handoff === true && started.handoffAskedAt) {
+    /* Handed off because its box went off (COPL-264): no fresh session follows on that box, so what it
+       held goes back to todo, no strike, for the box that is on to pick up from the handoff. */
+    await putBack(env, { id, userId: started.userId }, "interrupted", held, changes, reason ?? "its box was turned off");
   }
   /* The tasks it held lose their claim. */
   for (const [i, b] of boards.entries()) {

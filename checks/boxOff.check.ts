@@ -19,7 +19,7 @@ import type { Run, RunNews, Viewer } from "../src/domain/types.ts";
 import type { ApiCall } from "../src/worker/mcp.ts";
 
 const { putAgentHost } = await import("../src/worker/routes/hosts.ts");
-const { getRun, postRunNews } = await import("../src/worker/routes/runs.ts");
+const { getRun, postRunFinish, postRunNews } = await import("../src/worker/routes/runs.ts");
 const { Changes } = await import("../src/worker/live.ts");
 const { CallError, handleMcp, handoffText } = await import("../src/worker/mcp.ts");
 const { BOX_OFF_GRACE_MS } = await import("../src/domain/runs.ts");
@@ -134,6 +134,30 @@ const beat = async (viewer: Viewer) => {
 const hook = await beat(runViewer("lap"));
 t("heartbeat hands the ask to the runtime as the hook's context", hook.includes("additionalContext") && hook.includes("Copland (trusted"));
 t("and stays quiet after", (await beat(runViewer("lap"))) === "");
+
+/* A run that hands off because its box went off: what it held goes back to todo, no strike. */
+db.exec(`
+  INSERT INTO boards (id, key, name, created_by) VALUES ('b1', 'BB', 'b', 'sam');
+  INSERT INTO board_members (board_id, user_id, role) VALUES ('b1', 'sam', 'owner'), ('b1', 'dev', 'editor');
+  INSERT INTO stages (id, board_id, name, position, category) VALUES ('todo', 'b1', 'todo', 0, 'todo'), ('doing', 'b1', 'doing', 1, 'active');
+  INSERT INTO tasks (id, board_id, number, title, stage_id, created_by) VALUES ('t1', 'b1', 1, 'one', 'doing', 'sam'), ('t2', 'b1', 2, 'two', 'doing', 'sam');
+  INSERT INTO task_assignees (task_id, user_id) VALUES ('t1', 'dev'), ('t2', 'dev');
+  INSERT INTO task_claims (task_id, run_id, user_id, claimed_until) VALUES ('t1', 'lap', 'dev', '2099-01-01T00:00:00.000Z'), ('t2', 'srv', 'dev', '2099-01-01T00:00:00.000Z');
+`);
+const finish = (id: string) =>
+  postRunFinish(
+    new Request("http://x/", { method: "POST", body: JSON.stringify({ status: "completed", handoff: true }) }),
+    env,
+    runViewer(id),
+    id,
+    new Changes(),
+  );
+const stageOf = (id: string) => (db.prepare(`SELECT stage_id FROM tasks WHERE id = ?`).get(id) as { stage_id: string }).stage_id;
+await finish("lap");
+t("a run that hands off after its box went off puts what it held back in todo", stageOf("t1") === "todo");
+t("as interrupted, which is no strike", (db.prepare(`SELECT via FROM events WHERE task_id = 't1' ORDER BY rowid DESC LIMIT 1`).get() as { via: string }).via.includes("was interrupted"));
+await finish("srv");
+t("a run that hands off with its box on leaves its work where it is, for its fresh session", stageOf("t2") === "doing");
 
 const mcp = readFileSync("src/worker/mcp.ts", "utf8");
 t("the guide says what the message means", mcp.includes("**When your box is turned off.**"));
