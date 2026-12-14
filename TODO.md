@@ -293,8 +293,9 @@ docs/DESIGN.md under Touch.
       `/api/wired` with your own token (`owner_token_file`) and packaged in
       the repo's `flake.nix`. Release builds (COPL-56) come from
       `.github/workflows/box-release.yml` on a `box-v*` tag: Linux x86_64
-      and aarch64 tarballs, an unsigned macOS arm64 app, and the Nix
-      package pushed to Cachix. Not yet run on GitHub; the cache, its
+      and aarch64 tarballs and the Nix package pushed to Cachix. No macOS
+      app since 0.6.0: GitHub never gave its `macos-15` job a runner on
+      `box-v0.6.0`, and that held back the whole release. Not yet run on GitHub; the cache, its
       secret and its key in `flake.nix` are still to set up, and the Mac
       build has never run on a Mac (its coding sandbox, Seatbelt, is
       was checked by CI on macos-14 until that image was retired, and is now
@@ -1007,7 +1008,7 @@ docs/DESIGN.md under Touch.
   program back. `daemon/release/check-launchd.sh` installs the agent into
   its `gui/<uid>` domain, reinstalls, is refused from a temp dir and
   uninstalls; CI ran it on `macos-14` until that image was retired, and
-  nothing runs it now. Not yet on a real Mac:
+  nothing runs it now. Releases build no Mac binaries since 0.6.0. Not yet on a real Mac:
   the agent starting at a real login, and the app's quarantine.
 - Waiting work starts when what it waits on closes (COPL-164): a write
   that closes or deletes the last open task a todo task depends on puts an

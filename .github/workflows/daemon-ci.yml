@@ -8,8 +8,8 @@
 #
 # `linux` runs the tests and lints. Nothing runs on a Mac here: the macOS job
 # (the Seatbelt sandbox, COPL-140, and the launchd install, COPL-221) went when
-# GitHub retired macos-14, and a box release builds the Mac binaries on
-# macos-15 without testing them (box-release.yml). It installs
+# GitHub retired macos-14, and box releases build no Mac binaries since
+# 0.6.0 (box-release.yml says why). It installs
 # Codex, pinned, and requires its sandbox tests (COPL-143), which run
 # `codex sandbox` with the policy the daemon gives Codex's runs: no model, no
 # account. `linux-install` installs the daemon as a user would, on the runner

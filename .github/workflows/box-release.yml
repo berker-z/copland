@@ -1,7 +1,12 @@
 # Builds the box (copland-box, copland-daemon and, on Linux, copland-tray)
-# for Linux x86_64 and aarch64 and macOS Apple Silicon, pushes the Nix package to Cachix, and
+# for Linux x86_64 and aarch64, pushes the Nix package to Cachix, and
 # publishes a GitHub release with all of it (COPL-56). The packaging is in
 # daemon/release/, scripts that run the same on a laptop.
+#
+# No macOS build since 0.6.0: on box-v0.6.0 GitHub never gave the macos-15
+# job a runner, it sat queued for 15 minutes and was cancelled, and the
+# release was never published. The Mac code stays (Seatbelt sandbox,
+# launchd agent, package-macos.sh) but nothing builds or tests it.
 #
 # A release: bump `version` in daemon/Cargo.toml, commit, tag `box-vX.Y.Z`
 # on that commit and push the tag. The version check fails the run when the
@@ -147,69 +152,6 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  macos:
-    name: macOS arm64
-    needs: version
-    # GitHub retired the macos-14 image.
-    runs-on: macos-15
-    timeout-minutes: 60
-    env:
-      VERSION: ${{ needs.version.outputs.version }}
-      # Apple Silicon's first release; GPUI asks for no newer.
-      MACOSX_DEPLOYMENT_TARGET: "11.0"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      # GPUI's build script compiles its Metal shaders with `xcrun metal`,
-      # which comes with Xcode, not the command line tools, and runs
-      # bindgen, which needs Xcode's libclang. Pin the Xcode it uses.
-      - name: Select Xcode
-        run: |
-          # The newest Xcode 16 on the image: macos-15 has no 15.4, which macos-14's release pinned.
-          sudo xcode-select -s "$(ls -d /Applications/Xcode_16*.app | sort -V | tail -1)"
-          xcodebuild -version
-          xcrun -sdk macosx metal --version
-          xcrun -sdk macosx metallib --version 2>/dev/null || true
-
-      - name: Install rsvg-convert
-        run: brew install librsvg
-
-      - name: Install Rust ${{ env.RUST_TOOLCHAIN }}
-        run: |
-          if ! command -v rustup >/dev/null; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
-              sh -s -- -y --profile minimal --default-toolchain none
-            echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
-            export PATH=$HOME/.cargo/bin:$PATH
-          fi
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
-          rustup default "$RUST_TOOLCHAIN"
-          rustc --version
-
-      - name: Build
-        working-directory: daemon
-        run: cargo build --release --locked -p copland-box -p copland-daemon
-
-      - name: Check the binaries
-        working-directory: daemon/target/release
-        run: |
-          test "$(./copland-daemon --version)" = "copland-daemon $VERSION"
-          test "$(./copland-box --version)" = "copland-box $VERSION"
-          file copland-box copland-daemon
-          otool -L copland-box
-
-      - name: Package
-        run: |
-          daemon/release/package-macos.sh "$VERSION" daemon/target/release dist
-          unzip -l dist/*.zip
-          tar -tzf dist/*.tar.gz
-
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: macos-arm64
-          path: dist/*
-          if-no-files-found: error
-
   nix:
     name: Nix ${{ matrix.system }}
     needs: version
@@ -273,7 +215,7 @@ jobs:
 
   publish:
     name: Publish the release
-    needs: [version, linux, macos, nix]
+    needs: [version, linux, nix]
     if: needs.version.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15

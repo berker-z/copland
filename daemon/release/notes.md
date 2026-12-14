@@ -13,17 +13,7 @@ copland-box                 # sets itself up on first start
 
 Needs glibc @GLIBC@ or newer (built on Ubuntu 24.04), and for the window a Vulkan driver, Wayland or X11, xkbcommon and fontconfig, which most desktops have. `INSTALL` in the tarball has the details.
 
-## macOS (Apple Silicon)
-
-`copland-box-@VERSION@-macos-arm64.zip` is `Copland.app`; `copland-box-@VERSION@-macos-arm64.tar.gz` has the bare binaries for a terminal.
-
-The app is **not signed or notarized**, so macOS says it can't be opened. Either right-click it in Finder, choose Open, and confirm, or clear the quarantine flag:
-
-```sh
-xattr -dr com.apple.quarantine /Applications/Copland.app
-```
-
-**The macOS build is untested on real hardware.** It compiles and answers `--version` on CI, nothing more. A box started from Finder gets Finder's short `PATH`, so give the runtimes in `daemon.toml` full paths (`/opt/homebrew/bin/claude`, say). Reports welcome.
+No macOS build: releases are Linux only since 0.6.0 (the README's "Getting it" says why).
 
 ## Nix (x86_64-linux, aarch64-linux)
 
@@ -35,6 +25,6 @@ Prebuilt in the `@CACHE@` Cachix cache: `cachix use @CACHE@` once, or add `https
 
 ## Checksums
 
-`SHA256SUMS` covers every file here: `sha256sum -c SHA256SUMS --ignore-missing` (`shasum -a 256 -c` on macOS).
+`SHA256SUMS` covers every file here: `sha256sum -c SHA256SUMS --ignore-missing`.
 
 Docs: [daemon/README.md](https://github.com/berker-z/copland/blob/@TAG@/daemon/README.md).
