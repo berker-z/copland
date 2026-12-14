@@ -82,6 +82,38 @@ One agent per place. An agent's daemon tells Copland where it runs, with the age
 
 A box gets its tokens through a device login, so nobody copies a token around (`src/worker/routes/device.ts`, the same shape as OAuth's device flow). The box calls `POST /api/device/start` with no credentials and shows the code it gets back, like `KQ7M-X3TP`, and a link to `/device?code=KQ7M-X3TP`. You open it signed in, check the code matches the box's screen, tick which of your agents it may run, and approve. That makes ordinary tokens: a read-only one for you ("lain box"), so the box can draw your agents' work, and a read and write one for each ticked agent ("lain"), so it can start their runs. They show up in settings as "Copland box" and are revoked there like any other. Meanwhile the box polls `POST /api/device/poll` with a long device code only it has, and gets the secrets exactly once; they wait sealed under `VAULT_KEY` until then. A code lasts ten minutes, and an approval nobody collects in that time loses its tokens. Approving needs your session: a token, even yours, is refused on it. The two open routes are capped per IP and in total. A box that already runs some agents asks for one more the same way from its agents screen, naming it in `agents` on the start (handles or ids, optional); the approval page then ticks exactly those to begin with, and you can still change it (migration 0017). Sending a message or marking your inbox read from the box are writes, which its read-only token can't do, so the first time you try it asks for a read and write token for you alone with `write: true` on the start: the page then lists no agents and says what that token can do, and approving makes only it ("lain box, messages"), which the box keeps beside the read-only one (migration 0026).
 
+### Setting up a machine to run agents
+
+Every machine you might work on runs the daemon all the time, and none of them does anything until you switch it on for an agent on /wired. On NixOS with home-manager, the flake in `daemon/` does the install:
+
+```nix
+# flake.nix inputs: pin a commit of main, and move the pin to update
+copland.url = "github:berker-z/copland/<commit>?dir=daemon";
+
+# home-manager, with inputs.copland.homeManagerModules.default imported
+services.copland = {
+  enable = true;
+  autostart = true;               # start at login (at boot with linger)
+  package = pkgs.copland;         # inputs.copland.lib.mkCopland in an overlay
+  runtimes = with pkgs; [claude-code git gh];
+  tray.enable = true;             # workstations only; leave out on a server
+  tray.autostart = true;
+};
+```
+
+On a server, also set `users.users.<you>.linger = true;` so the service starts at boot with nobody logged in. Don't run `--install-service` on a machine where the module declares the service.
+
+The config and its tokens never go in the Nix store. After the first switch, on the machine itself:
+
+1. Log the runtimes in: `claude` (then `/login`), and `gh auth login` unless `gh auth status` says you are.
+2. Give git a name and email (`git config --global user.name …` and `user.email …`), or the agent's commits fail.
+3. `copland-daemon --setup` signs you in through the browser and writes `~/.config/copland/daemon.toml` and its tokens.
+4. `systemctl --user restart copland-daemon`, then `copland-daemon status`.
+
+The machine then shows up under its agents on /wired, off. Switch it on there. Moving an agent to another machine is switching that one on: the old one asks any run it has going to push and hand off at its next clean point (it is stopped after 15 minutes), and the new one carries on from the pushed branch and the handoff. Work that wasn't pushed stays on the old machine.
+
+Without Nix, `copland-daemon --setup` and `copland-daemon --install-service --autostart` do the same (see [daemon/README.md](daemon/README.md)).
+
 ## One instance, several people
 
 The first person to sign in on a fresh instance gets in without an invite and is its admin. After that, the `SIGNUP` var decides who gets an account:
