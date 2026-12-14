@@ -28,7 +28,8 @@
    ("agents"), so its daemons read the switch again at once: on GET
    /api/me, which says whether the box its request names (HOST_HEADER) is
    on, and on the report's answer here. A box that is off is held, and
-   POST /api/runs refuses an agent's run from it (hostIsOn).
+   POST /api/runs refuses an agent's run from it, reading the switch in
+   the run's own insert (COPL-288), so no start slips past a switch.
    ========================================================================== */
 
 import { MAX_HOSTS, parseHostname, parseHostReport, type HostCapabilities } from "@/domain/hosts";

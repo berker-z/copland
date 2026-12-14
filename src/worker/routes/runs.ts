@@ -256,31 +256,38 @@ export async function postRun(request: Request, env: Env, viewer: Viewer, change
     throw badRequest(`\`account_cap\` must be a whole number from 1 to ${ACCOUNT_CAP_MAX}`);
   }
   if (cap !== null && account === null) throw badRequest("`account_cap` caps an `account`; send the account with it");
-  /* An agent runs only on the box its owner turned on (COPL-263); a launcher that names none is too old to say. */
-  if (viewer.agent && !(await hostIsOn(env.DB, viewer.user.id, host))) {
-    throw conflict(
-      host
-        ? `${host} is off for @${viewer.user.handle}: its owner turns on the box that runs it, on /wired`
-        : `@${viewer.user.handle} runs only on the box its owner turned on, and this launcher named none: update it`,
-      "host_off" satisfies RunStartRefusal,
-    );
-  }
   const { secret, hash } = await mint(RUN_PREFIX);
   const id = crypto.randomUUID();
   const live = new Date(Date.now() - RUN_LEASE_MS).toISOString();
   const owner = personOf(viewer);
-  /* The count and the insert are one statement, so two daemons racing for the last slot can't both get it. */
+  /* Admission is one statement (COPL-288): the account's count and, for an agent, whether the box it
+     names is on (COPL-263; a launcher that names none is too old to say), so two daemons racing for
+     the last slot can't both get it, and a box switched off while a start is on its way can't let a
+     run in that the switch's handoff ask (putAgentHost) missed. A run the switch comes after is one it asks. */
   const inserted = await env.DB.prepare(
     `INSERT INTO runs (id, user_id, token_id, token_hash, client, host, account)
      SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
-      WHERE ?8 IS NULL OR (SELECT count(*) FROM ${accountRuns(7, 9, 10)}) < ?8`,
+      WHERE (?11 = 0 OR EXISTS (SELECT 1 FROM agent_hosts WHERE user_id = ?2 AND hostname = ?6 AND enabled = 1))
+        AND (?8 IS NULL OR (SELECT count(*) FROM ${accountRuns(7, 9, 10)}) < ?8)`,
   )
-    .bind(id, viewer.user.id, access.tokenId, hash, client, host, account, cap, live, owner)
+    .bind(id, viewer.user.id, access.tokenId, hash, client, host, account, cap, live, owner, viewer.agent ? 1 : 0)
     .run();
   if (!inserted.meta.changes) {
+    const hostOff = (): never => {
+      throw conflict(
+        host
+          ? `${host} is off for @${viewer.user.handle}: its owner turns on the box that runs it, on /wired`
+          : `@${viewer.user.handle} runs only on the box its owner turned on, and this launcher named none: update it`,
+        "host_off" satisfies RunStartRefusal,
+      );
+    };
+    /* Which of the two refused it, read after: the box first, as before (COPL-263). */
+    if (viewer.agent && !(await hostIsOn(env.DB, viewer.user.id, host))) hostOff();
     const { results } = await env.DB.prepare(`SELECT r.host FROM ${accountRuns(1, 2, 3)}`)
       .bind(account, live, owner)
       .all<{ host: string | null }>();
+    /* Neither stands any more (the box came back on, or a slot freed): it was the box, if an agent's. */
+    if (viewer.agent && (cap === null || results.length < cap)) hostOff();
     const hosts = [...new Set(results.map((r) => r.host ?? "a host it didn't name"))];
     throw conflict(
       `${results.length} run${results.length === 1 ? "" : "s"} going on account ${shortAccount(account!)} (${hosts.join(", ") || "none named"}), at its cap of ${cap}; start it once one ends`,

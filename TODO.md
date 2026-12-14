@@ -7,6 +7,16 @@ remote migrations, Worker). By hand: `npm run deploy`.
 
 ## Next session
 
+### Orchestration hardening (COPL-284)
+
+From an external review of `ec897c9`; stories 4 and 5 are parked in the
+board doc "orchestration hardening, later".
+
+- [x] A run's start reads its box's switch in its own insert (COPL-288,
+      part of COPL-285): a box switched off while a start is on its way
+      refuses it as `host_off`, and a run admitted first is in the switch's
+      handoff ask. `checks/boxSwitch.check.ts` interleaves the two.
+
 ### Which box runs each agent (COPL-262)
 
 Daemons are too eager to leave running, so the switch moves from each
