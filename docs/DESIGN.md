@@ -323,6 +323,15 @@ The daemon's window keeps a copy of the table in `daemon/box/src/theme.rs`; add 
   when the pole has something; todo keys `text-blue`, doing `text-ink`
   with the agent `text-yellow` and the timer `text-muted`, blocked
   `text-red`, done `text-green` fading with age; a ticket opens its task.
+  Under the lists, outside the canvas, each agent's boxes (COPL-267):
+  `boxes` in `text-faint` and the agent's name in `text-ink`, then a row
+  per box: hostname in `text-ink` and `live` in `text-green` while it is
+  connected, both `text-faint` with `seen 14:03` when it is quiet, its
+  runtimes `text-muted`, and at the right a `role="switch"` text button,
+  `[on ]` in `text-green` or `[off]` in `text-muted`, `hover:text-accent`.
+  An agent with every box off says `all off: nothing runs` in
+  `text-yellow`. A switch that would turn off a box with a run going asks
+  on a `text-yellow` line with an accent confirm and a muted "keep it".
   A `bg-bar` strip under it sums up each agent. Under reduced motion it is
   a still picture, drawn only when the data changes.
 - `src/ui/Avatar.tsx` — someone's picture, or their initials in a

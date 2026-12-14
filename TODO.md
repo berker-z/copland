@@ -32,7 +32,10 @@ of it is in, the daemon runs as an always-on service on every machine.
       stops a run its keepalive reads `stop` on, as interrupted.
 - [ ] A task picked up on another box continues from the pushed branch and
       the handoff (COPL-266).
-- [ ] The switches on /wired, under the power lines (COPL-267).
+- [x] The switches on /wired, under the power lines (COPL-267): each
+      agent's boxes, live or greyed with when they were last seen, their
+      runtimes and an `[on ]`/`[off]` switch; one that would send a run home
+      asks first, saying it hands off and is stopped within 15 minutes.
 
 ### Desk (proof of concept, COPL-246)
 
