@@ -8,6 +8,8 @@
 # - with the defaults, ExecStart and ExecReload are the stub's daemon with no
 #   --config, PATH has the usual profiles, no tray unit is rendered, and the
 #   daemon starts at nothing (no WantedBy, COPL-223);
+# - the daemon's unit is skipped until its config is there
+#   (ConditionPathExists, the default config or configFile, COPL-276);
 # - with runtimes, configFile and the tray, the runtimes lead PATH, --config
 #   follows both commands and the tray is part of graphical-session.target,
 #   still started by hand;
@@ -91,6 +93,9 @@ pkgs.runCommand "copland-home-manager-module"
       || fail "the default PATH doesn't start with the profiles"
     [ "$hasPlainTray" = no ] || fail "a tray unit without tray.enable"
     hasnt "$plainDaemon" "WantedBy="
+    # Skipped, not crash-looping, until setup writes the config (COPL-276).
+    has "$plainDaemon" "ConditionPathExists=%E/copland/daemon.toml"
+    has "$fullDaemon" "ConditionPathExists=%h/.config/copland/work.toml"
 
     has "$fullDaemon" "ExecStart=$stub/bin/copland-daemon --headless --config %h/.config/copland/work.toml"
     has "$fullDaemon" "ExecReload=$stub/bin/copland-daemon reload --config %h/.config/copland/work.toml"

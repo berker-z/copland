@@ -991,8 +991,10 @@ docs/DESIGN.md under Touch.
   session, a person's token and a run's secret are refused. A run's
   launcher names its host on `POST /api/runs { host }`, and runs say it.
   The live socket's upgrade names its host (`x-copland-host`), so
-  `GET /api/agents` gives each agent its hosts with which are live now and
-  `liveOnTwoHosts`, and the nudge pane's recipients say where your own
+  `GET /api/agents` gives each agent its hosts with which are live now
+  (`liveOnTwoHosts` and its warning went in COPL-276, since switching
+  boxes on in COPL-262 made two live hosts normal), and the nudge pane's
+  recipients say where your own
   agents are live (`liveHosts` in live.ts). Checked in
   checks/hosts.check.ts. The daemon checks each board repo can be cloned
   and pushed from its machine (COPL-178, `preflight::repo_access`), claims

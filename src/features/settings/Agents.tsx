@@ -14,7 +14,6 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { HANDLE_MAX, handleProblem, normalizeHandle } from "@/domain/handle";
-import { twoHostsWarning } from "@/domain/hosts";
 import { tokenBreakdown, usageLine, type RunStatus } from "@/domain/runs";
 import { AGENT_GRANTS, type Agent, type AgentGrant, type AgentHost, type BoardRole, type Me } from "@/domain/types";
 import { send } from "@/lib/api";
@@ -419,9 +418,7 @@ export function AgentSection({ me, agent, onDeleted }: { me: Me; agent: Agent; o
     <Section
       title={agent.user.handle}
       hint={
-        agent.liveOnTwoHosts && !agent.pausedAt ? (
-          <span className="text-yellow">{twoHostsWarning(agent.hosts.filter((h) => h.live).map((h) => h.hostname).sort())}</span>
-        ) : agent.pausedAt ? (
+        agent.pausedAt ? (
           <span className="text-yellow">Paused since {agent.pausedAt.slice(0, 10)}: nothing it holds works until you resume it.</span>
         ) : (
           <>Your agent. It acts under its own name, with what you open below and never more than you.</>

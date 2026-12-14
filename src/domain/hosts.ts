@@ -3,9 +3,9 @@
    and the rules for it, shared by the Worker (routes/hosts.ts) and the checks.
    ----------------------------------------------------------------------------
    One agent per place: choosing a host means assigning to the right agent
-   (@sam/laptop, @sam/server); nothing routes one agent between hosts. Two
-   hosts live at once for one agent is usually a forgotten daemon, so the
-   owner is warned (liveOnTwoHosts).
+   (@sam/laptop, @sam/server); nothing routes one agent between hosts. An
+   agent live on several boxes at once is normal: only the one its owner
+   turned on starts runs (COPL-263), so nobody is warned about it (COPL-276).
    ========================================================================== */
 
 /** The upgrade header a daemon names its host with on its live socket (live.ts). */
@@ -105,28 +105,4 @@ export function parseHostReport(body: unknown): { ok: true; report: HostReport }
     repos.push({ repo, clone: r.clone, push: r.push, detail });
   }
   return { ok: true, report: { hostname, version, capabilities: { runtimes, repos } } };
-}
-
-/**
- * Whether an agent is live on two hosts at once, given the hosts its live
- * sockets named (null: a socket that named none, from a daemon older than
- * COPL-135). Only named hosts count: an unnamed socket may be either of them.
- */
-export function liveOnTwoHosts(hosts: Iterable<string | null>): boolean {
-  return new Set([...hosts].filter((h) => h !== null)).size > 1;
-}
-
-/** Hostnames as a sentence names them: "laptop", "laptop and server", "a, b and c". */
-export function hostList(hosts: string[]): string {
-  if (hosts.length <= 1) return hosts.join("");
-  return `${hosts.slice(0, -1).join(", ")} and ${hosts[hosts.length - 1]}`;
-}
-
-/**
- * What the web app says when an agent is live on two hosts at once, naming
- * the ones it knows (a live host that never reported has no name to give).
- */
-export function twoHostsWarning(hosts: string[]): string {
-  const where = hosts.length > 1 ? hostList(hosts) : "two hosts";
-  return `Live on ${where} at once: usually a forgotten daemon. Stop the one you don't mean to run.`;
 }

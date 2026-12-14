@@ -84,20 +84,36 @@ impl Action {
 pub struct Fix {
     pub description: String,
     pub actions: Vec<Action>,
+    /// Safe to run without asking (COPL-276): it logs into nothing, changes no account and asks
+    /// nothing, like making `code_dir` or `gh auth setup-git` with gh already logged in.
+    /// `--setup` and `--check --fix` run it straight away; anything else is asked about first.
+    pub safe: bool,
 }
 
 impl Fix {
-    fn manual(description: impl Into<String>) -> Self {
+    pub fn manual(description: impl Into<String>) -> Self {
         Self {
             description: description.into(),
             actions: Vec::new(),
+            safe: false,
         }
     }
 
-    fn runs(description: impl Into<String>, actions: Vec<Action>) -> Self {
+    /// Steps to run once someone says yes.
+    pub fn runs(description: impl Into<String>, actions: Vec<Action>) -> Self {
         Self {
             description: description.into(),
             actions,
+            safe: false,
+        }
+    }
+
+    /// Steps safe to run without asking (see `safe`).
+    pub fn safe(description: impl Into<String>, actions: Vec<Action>) -> Self {
+        Self {
+            description: description.into(),
+            actions,
+            safe: true,
         }
     }
 
@@ -488,23 +504,74 @@ async fn github_in(env: &[(&str, &OsStr)]) -> Check {
         Some("protocol=https\nhost=github.com\n\n"),
     )
     .await;
-    let failed = |detail: String| Check::fail("github", detail).with_fix(github_fix());
-    match asked {
+    let detail = match asked {
         Ok(out) => match credential_login(&out.stdout, out.success) {
-            Some(user) => Check::ok(
-                "github",
-                match user {
-                    Some(u) => format!("git's credential helper has a github.com login ({u})"),
-                    None => "git's credential helper has a github.com login".into(),
-                },
-            ),
-            None => failed(format!(
+            Some(user) => {
+                return Check::ok(
+                    "github",
+                    match user {
+                        Some(u) => format!("git's credential helper has a github.com login ({u})"),
+                        None => "git's credential helper has a github.com login".into(),
+                    },
+                );
+            }
+            None => format!(
                 "git has no login for github.com: {}",
                 first_line(&out.stderr).trim_start_matches("fatal: ")
-            )),
+            ),
         },
-        Err(e) => failed(format!("`git credential fill` {e}")),
+        Err(e) => format!("`git credential fill` {e}"),
+    };
+    let gh = match locate("gh") {
+        Some(gh) => {
+            let logged_in = gh_logged_in(&gh, &env).await;
+            Some((gh, logged_in))
+        }
+        None => None,
+    };
+    no_login(detail, gh)
+}
+
+/// Whether gh is logged in to github.com (`gh auth status`, exit 0), prompts off.
+async fn gh_logged_in(gh: &Path, env: &[(&str, &OsStr)]) -> bool {
+    let mut env = env.to_vec();
+    env.push(("GH_PROMPT_DISABLED", OsStr::new("1")));
+    output(gh, &["auth", "status", "--hostname", "github.com"], &env, None)
+        .await
+        .is_ok_and(|out| out.success)
+}
+
+/// The failing GitHub check, told apart by gh (COPL-276): gh logged in but not git's credential
+/// helper needs only `gh auth setup-git`, which logs into nothing and so runs without asking;
+/// gh not logged in needs a login first, which is asked about; no gh at all is for a person.
+/// `gh` is where gh is and whether it is logged in.
+fn no_login(detail: String, gh: Option<(PathBuf, bool)>) -> Check {
+    let Some((gh, logged_in)) = gh else {
+        return Check::fail("github", detail).with_fix(Fix::manual(
+            "install GitHub's CLI (gh: https://cli.github.com, or your package manager), then run \
+             `gh auth login` and `gh auth setup-git`; any other git credential helper with a github.com login works too",
+        ));
+    };
+    let gh = gh.display().to_string();
+    let run = |args: &[&str]| {
+        let mut argv = vec![gh.clone()];
+        argv.extend(args.iter().map(|a| a.to_string()));
+        Action::Run(argv)
+    };
+    if logged_in {
+        return Check::fail(
+            "github",
+            "gh is logged in to github.com, but git doesn't use it: gh isn't git's credential helper",
+        )
+        .with_fix(Fix::safe("make gh git's credential helper", vec![run(&["auth", "setup-git"])]));
     }
+    Check::fail("github", format!("{detail}; gh isn't logged in either")).with_fix(Fix::runs(
+        "log in to GitHub with gh, and make gh git's credential helper",
+        vec![
+            run(&["auth", "login", "--hostname", "github.com", "--git-protocol", "https"]),
+            run(&["auth", "setup-git"]),
+        ],
+    ))
 }
 
 /// Whether `git credential fill` gave a password, and for whom. Only the username leaves here.
@@ -522,28 +589,6 @@ fn credential_login(stdout: &str, success: bool) -> Option<Option<String>> {
         }
     }
     password.then_some(user)
-}
-
-fn github_fix() -> Fix {
-    let Some(gh) = locate("gh") else {
-        return Fix::manual(
-            "install GitHub's CLI (gh: https://cli.github.com, or your package manager), then run \
-             `gh auth login` and `gh auth setup-git`; any other git credential helper with a github.com login works too",
-        );
-    };
-    let gh = gh.display().to_string();
-    let run = |args: &[&str]| {
-        let mut argv = vec![gh.clone()];
-        argv.extend(args.iter().map(|a| a.to_string()));
-        Action::Run(argv)
-    };
-    Fix::runs(
-        "log in to GitHub with gh, and make gh git's credential helper",
-        vec![
-            run(&["auth", "login", "--hostname", "github.com", "--git-protocol", "https"]),
-            run(&["auth", "setup-git"]),
-        ],
-    )
 }
 
 /// The branch a push check names, which its dry run never makes.
@@ -714,7 +759,7 @@ pub async fn code_dir(dir: &Path) -> Check {
     let ancestor = dir.ancestors().skip(1).find(|a| a.exists());
     match ancestor {
         Some(a) if a.is_dir() && writable(a) => Check::warn("code_dir", format!("{shown} isn't there yet"))
-            .with_fix(Fix::runs("make it", vec![Action::CreateDir(dir.to_path_buf())])),
+            .with_fix(Fix::safe("make it", vec![Action::CreateDir(dir.to_path_buf())])),
         Some(a) => Check::fail(
             "code_dir",
             format!("{shown} isn't there and can't be made: {} isn't writable", a.display()),
@@ -1012,8 +1057,9 @@ pub mod terminal {
 
     use super::{Action, Check, Status};
 
-    /// For each check that isn't ok and has a fix to run, ask y/N and on yes run it. How many ran
-    /// through. A step that fails says so and ends that fix.
+    /// For each check that isn't ok and has a fix to run, run it: a safe one (`Fix::safe`) straight
+    /// away, saying so, anything else after a y/N. How many ran through. A step that fails says so
+    /// and ends that fix.
     pub fn offer_fixes(checks: &[Check]) -> io::Result<usize> {
         let stdin = io::stdin();
         let mut input = stdin.lock();
@@ -1027,7 +1073,9 @@ pub mod terminal {
             for a in &fix.actions {
                 println!("    $ {}", a.describe());
             }
-            if !ask(&mut input, "  run it? [y/N] ")?.eq_ignore_ascii_case("y") {
+            if fix.safe {
+                println!("  running it (safe: it logs into nothing)");
+            } else if !ask(&mut input, "  run it? [y/N] ")?.eq_ignore_ascii_case("y") {
                 continue;
             }
             let mut ok = true;
@@ -1217,6 +1265,35 @@ mod tests {
         );
     }
 
+    /// COPL-276: gh logged in but not git's helper is told apart from gh not logged in, and only
+    /// the setup-git alone runs without asking.
+    #[test]
+    fn github_tells_gh_logged_in_from_not() {
+        let gh = || PathBuf::from("/bin/gh");
+        let argv = |c: &Check| -> Vec<String> {
+            c.fix.as_ref().unwrap().actions.iter().map(Action::describe).collect()
+        };
+        let helper = no_login("git has no login".into(), Some((gh(), true)));
+        assert_eq!(helper.status, Status::Fail);
+        assert!(helper.detail.contains("isn't git's credential helper"), "{}", helper.detail);
+        assert!(helper.fix.as_ref().unwrap().safe);
+        assert_eq!(argv(&helper), ["/bin/gh auth setup-git"]);
+
+        let login = no_login("git has no login".into(), Some((gh(), false)));
+        assert!(login.detail.contains("gh isn't logged in"), "{}", login.detail);
+        assert!(!login.fix.as_ref().unwrap().safe);
+        assert_eq!(
+            argv(&login),
+            [
+                "/bin/gh auth login --hostname github.com --git-protocol https",
+                "/bin/gh auth setup-git"
+            ]
+        );
+
+        let none = no_login("git has no login".into(), None);
+        assert!(!none.fix.as_ref().unwrap().runnable());
+    }
+
     /// With a credential helper that knows nothing and prompts off, GitHub fails without waiting
     /// on anyone; with one that answers, it passes and shows the username alone.
     #[tokio::test]
@@ -1336,7 +1413,10 @@ mod tests {
         let missing = dir.0.join("a/b");
         let c = code_dir(&missing).await;
         assert_eq!(c.status, Status::Warn, "{c:?}");
-        assert_eq!(c.fix.unwrap().actions, vec![Action::CreateDir(missing.clone())]);
+        let fix = c.fix.unwrap();
+        assert_eq!(fix.actions, vec![Action::CreateDir(missing.clone())]);
+        /* Making it logs into nothing: --setup and --check --fix do it without asking (COPL-276). */
+        assert!(fix.safe);
 
         let file = dir.0.join("file");
         std::fs::write(&file, "").unwrap();

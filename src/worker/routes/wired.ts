@@ -101,7 +101,6 @@ export async function getWired(env: Env, viewer: Viewer, url?: URL): Promise<Res
         lastReportedAt: h.lastReportedAt,
         runtimes: h.capabilities.runtimes.filter((r) => r.onPath && r.loggedIn).map((r) => r.name),
       })),
-      liveOnTwoHosts: hosts.get(a.id)?.liveOnTwoHosts ?? false,
     })),
     todo: [],
     doing: [],

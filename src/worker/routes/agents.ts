@@ -107,7 +107,6 @@ async function listAgents(env: Env, ownerId: string): Promise<Agent[]> {
       tokens: await listTokens(db, row.id),
       runs: await listRuns(db, row.id),
       hosts: hosts.get(row.id)?.hosts ?? [],
-      liveOnTwoHosts: hosts.get(row.id)?.liveOnTwoHosts ?? false,
       createdAt: row.agent_created_at,
     })),
   );

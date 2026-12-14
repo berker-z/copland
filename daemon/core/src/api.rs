@@ -474,9 +474,6 @@ pub struct WiredAgent {
     /// The hosts its daemon reported (COPL-135), the latest report first, and which are live now.
     #[serde(default)]
     pub hosts: Vec<WiredHost>,
-    /// Live on two hosts at once: usually a forgotten daemon, so the owner is warned.
-    #[serde(default)]
-    pub live_on_two_hosts: bool,
 }
 
 /// A machine an agent's daemon reported from, as `/api/wired` names it.
@@ -1233,10 +1230,10 @@ mod tests {
                 "hosts":[{"hostname":"server","live":true},{"hostname":"laptop","live":false}],"liveOnTwoHosts":true}"#,
         )
         .unwrap();
+        /* An older Copland's liveOnTwoHosts (gone since COPL-276) is ignored. */
         assert_eq!(a.live_hosts(), ["server"]);
-        assert!(a.live_on_two_hosts);
         let old: WiredAgent = serde_json::from_str(r#"{"id":"a","handle":"sam/dev","name":"dev"}"#).unwrap();
-        assert!(old.hosts.is_empty() && !old.live_on_two_hosts);
+        assert!(old.hosts.is_empty());
         let t: WiredTask = serde_json::from_str(
             r#"{"id":"t","boardId":"b","key":"COPL-1","title":"x","agentId":"a","since":null,"live":true,"host":"laptop"}"#,
         )
