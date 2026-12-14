@@ -40,6 +40,12 @@ board doc "orchestration hardening, later".
       that has come is offered by `GET /api/tasks/ready` with `resume`, to
       whichever box is on. `checks/mergeResume.check.ts`, and the daemon's
       park-and-resume tests, a restart among them.
+- [x] A failed run's work is retried with nothing new (COPL-294): the wake
+      guard remembered the task as Copland's put-back left it, so it looked
+      unchanged and never ran again. Ready work is Copland's word now: a
+      failed or interrupted run's task is retried while ready, after a
+      doubling wait (1 to 30 minutes); the ready list pages (`after`), up to
+      four pages a poll. Reproduced first in the daemon's tests.
 
 ### Which box runs each agent (COPL-262)
 

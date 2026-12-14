@@ -464,6 +464,7 @@ impl AgentLoop {
                     self.guard.remember_messages(&d.claimed);
                 } else if let Some((updated, held)) = d.remember {
                     self.guard.remember(&d.wake, updated, held);
+                    self.guard.outcome(&d.wake, d.failed);
                 }
                 if let Some(said) = d.full {
                     /* Copland counts the account's runs across machines (COPL-234): nothing was claimed or run,
@@ -1380,14 +1381,19 @@ impl AgentLoop {
                 break;
             }
             if let Check::Seen { updated_at, held } = self.guard.check(wake) {
-                let current = match self.api.task(&self.agent.token, &wake.task_id).await {
-                    /* Held as a story's task (COPL-236): its lane holds the story, not the task, between tasks. */
-                    Ok(t) => {
-                        let claimed = t.claim.is_some() || (held && self.ctx().lane_held(&t).await);
-                        Some((t.updated_at, claimed))
-                    }
-                    Err(e) if e.is_refusal() => None,
-                    Err(e) => return Err(anyhow::Error::new(e).context(format!("reading {}", wake.task_key))),
+                /* Offered as ready, it is as the ready list says, and nobody's run is on it (COPL-294). */
+                let offered = wake.ready.as_ref().filter(|_| !held).map(|at| (at.clone(), false));
+                let current = match offered {
+                    Some(now) => Some(now),
+                    None => match self.api.task(&self.agent.token, &wake.task_id).await {
+                        /* Held as a story's task (COPL-236): its lane holds the story, not the task, between tasks. */
+                        Ok(t) => {
+                            let claimed = t.claim.is_some() || (held && self.ctx().lane_held(&t).await);
+                            Some((t.updated_at, claimed))
+                        }
+                        Err(e) if e.is_refusal() => None,
+                        Err(e) => return Err(anyhow::Error::new(e).context(format!("reading {}", wake.task_key))),
+                    },
                 };
                 let now = current.as_ref().map(|(at, claimed)| (at.as_str(), *claimed));
                 if !WakeGuard::again(&updated_at, held, now) {
@@ -1738,6 +1744,9 @@ struct Done {
     host_off: bool,
     /// How its runtime went, as far as its account's usage goes (COPL-195).
     runtime: Runtime,
+    /// The run on it failed or was interrupted (COPL-294): Copland put the work back, and it is
+    /// retried while Copland offers it as ready, after a wait.
+    failed: bool,
 }
 
 /// Whether a run launched its runtime, and whether that was out of usage.
@@ -1766,6 +1775,7 @@ impl Done {
             full: None,
             host_off: false,
             runtime: Runtime::NotLaunched,
+            failed: false,
         }
     }
 
@@ -1779,6 +1789,7 @@ impl Done {
             full: Some(said),
             host_off: false,
             runtime: Runtime::NotLaunched,
+            failed: false,
         }
     }
 
@@ -1792,6 +1803,7 @@ impl Done {
             full: None,
             host_off: true,
             runtime: Runtime::NotLaunched,
+            failed: false,
         }
     }
 
@@ -1804,6 +1816,7 @@ impl Done {
             full: None,
             host_off: false,
             runtime: Runtime::NotLaunched,
+            failed: false,
         }
     }
 }
@@ -2020,7 +2033,10 @@ impl RunCtx {
                     self.update(|s| s.run_ended(&short));
                     let updated = self.updated_at(&wake.task_id).await;
                     self.summary(&short, &key, format!("{ending}: no workspace ({e})"), true);
-                    return Session::Over(Done::ran(wake, updated, false));
+                    return Session::Over(Done {
+                        failed: true,
+                        ..Done::ran(wake, updated, false)
+                    });
                 }
             }
         } else {
@@ -2161,6 +2177,7 @@ impl RunCtx {
         }
         Session::Over(Done {
             runtime,
+            failed: matches!(ending, Ending::Failed | Ending::Interrupted),
             ..Done::ran(wake, updated, false)
         })
     }
@@ -2349,6 +2366,7 @@ impl RunCtx {
             mentioned: true,
             commented: true,
             resume: false,
+            ready: None,
         };
         let n = batch.len();
         tracing::info!(messages = n, "waking for {n} message(s)");
@@ -2896,6 +2914,9 @@ mod tests {
         host_off: AtomicBool,
         /// Its merge turn has come (COPL-293): `GET /api/tasks/ready` offers it as a continuation.
         resume: AtomicBool,
+        /// `GET /api/tasks/ready` offers it as ready work (COPL-294), as Copland does once it puts a
+        /// failed run's task back in todo.
+        ready: AtomicBool,
     }
 
     impl Fake {
@@ -3003,6 +3024,10 @@ mod tests {
                 "GET /api/tasks/ready" if self.resume.load(Ordering::SeqCst) => (
                     200,
                     r#"{"tasks":[{"id":"t1","key":"COPL-1","boardId":"b1","updatedAt":"2026-10-04T23:00:00Z","resume":true}]}"#.into(),
+                ),
+                "GET /api/tasks/ready" if self.ready.load(Ordering::SeqCst) => (
+                    200,
+                    r#"{"tasks":[{"id":"t1","key":"COPL-1","boardId":"b1","updatedAt":"2026-10-04T23:00:00Z"}]}"#.into(),
                 ),
                 "GET /api/tasks/ready" => (200, r#"{"tasks":[]}"#.into()),
                 "GET /api/boards" => (200, r#"[{"id":"b1","key":"COPL","name":"copland"}]"#.into()),
@@ -3463,6 +3488,42 @@ mod tests {
         assert_eq!(fake.count("POST /api/runs"), 2, "{:?}", fake.calls.lock().unwrap());
         assert_eq!(prompts.len(), 2, "both sessions in the one worktree: {prompts:?}");
         assert!(prompts[1].contains("You are continuing COPL-1 in a fresh session"), "{}", prompts[1]);
+    }
+
+    /// Runs on a task Copland keeps offering as ready, its runtime `command`, for `polls` polls after
+    /// the first run started. How many runs started.
+    async fn runs_on_ready(name: &str, command: &[&str], polls: usize) -> usize {
+        let fake = Arc::new(Fake::default());
+        fake.ready.store(true, Ordering::SeqCst);
+        let l = Looping::start_with(&fake.start(), name, command, false);
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while fake.count("POST /api/runs") == 0 {
+            assert!(std::time::Instant::now() < deadline, "no first run");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let from = fake.count("GET /api/inbox");
+        while fake.count("GET /api/inbox") < from + polls {
+            assert!(std::time::Instant::now() < deadline, "polls");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        l.stop().await;
+        fake.count("POST /api/runs")
+    }
+
+    /// COPL-294: a run that fails puts its task back in todo, where Copland offers it as ready again,
+    /// and nothing else happens: no new inbox item, no edit (the put-back's own change is read after
+    /// the finish, so the task reads unchanged since). It is tried again, after a backoff.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_run_put_back_in_todo_is_retried_with_nothing_new() {
+        let runs = runs_on_ready("retry", &["false"], 40).await;
+        assert!(runs >= 3, "retried: {runs} runs");
+    }
+
+    /// COPL-294: a run that ends well on a task Copland still offers, unchanged, isn't started again
+    /// poll after poll.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_run_that_ended_well_is_not_relaunched_on_the_same_offer() {
+        assert_eq!(runs_on_ready("no-op", &["true"], 20).await, 1);
     }
 
     /// Whose turn it is (COPL-230): a task waits behind a holder, or behind another task ahead of it

@@ -196,7 +196,14 @@ pub struct ReadyTask {
 #[derive(Deserialize)]
 struct Ready {
     tasks: Vec<ReadyTask>,
+    /// The cursor for the page after this one; none on the last page, or from an older server.
+    #[serde(default)]
+    next: Option<String>,
 }
+
+/// The most pages of ready work one poll reads (COPL-294): a page holds 50, so work below tasks
+/// that can't start yet is reached, and a poll still reads a bounded amount.
+pub const READY_PAGES: usize = 4;
 
 /// The part of GET /api/boards/:id/shell the daemon reads: the repos connected to the board and
 /// its stages, without its tasks (COPL-212).
@@ -983,14 +990,26 @@ impl Api {
     /// The agent's tasks it can start now: assigned, in a todo stage, dependencies closed, unclaimed.
     /// An instance from before COPL-86 has no such route; that reads as nothing ready.
     pub async fn ready(&self, cred: &Secret) -> ApiResult<Vec<ReadyTask>> {
-        match self
-            .send::<Ready>(self.http.get(self.url("/api/tasks/ready")), cred)
-            .await
-        {
-            Ok(r) => Ok(r.tasks),
-            Err(e) if e.status() == Some(404) => Ok(Vec::new()),
-            Err(e) => Err(e),
+        let mut tasks = Vec::new();
+        let mut after: Option<String> = None;
+        for _ in 0..READY_PAGES {
+            let mut get = self.http.get(self.url("/api/tasks/ready"));
+            if let Some(a) = &after {
+                get = get.query(&[("after", a.as_str())]);
+            }
+            match self.send::<Ready>(get, cred).await {
+                Ok(r) => {
+                    tasks.extend(r.tasks);
+                    match r.next {
+                        Some(next) => after = Some(next),
+                        None => break,
+                    }
+                }
+                Err(e) if e.status() == Some(404) => break,
+                Err(e) => return Err(e),
+            }
         }
+        Ok(tasks)
     }
 
     /// One page of unread items, newest first.

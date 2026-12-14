@@ -85,21 +85,33 @@ export async function getMyWork(env: Env, viewer: Viewer): Promise<Response> {
  * The joins narrow it to the caller's open tasks in todo and active stages
  * first, by index, so the rule's reads are asked only of those.
  */
-export async function getReady(env: Env, viewer: Viewer): Promise<Response> {
+export async function getReady(env: Env, viewer: Viewer, url?: URL): Promise<Response> {
+  const after = url?.searchParams.get("after") ?? null;
+  const [afterAt, afterId] = after && after.includes("|") ? [after.slice(0, after.lastIndexOf("|")), after.slice(after.lastIndexOf("|") + 1)] : ["", ""];
   const { results } = await env.DB.prepare(
-    `SELECT t.id, b.key || '-' || t.number AS key, t.board_id, t.updated_at, s.category = 'active' AS resume
+    `SELECT t.id, b.key || '-' || t.number AS key, t.board_id, t.updated_at, s.category = 'active' AS resume, t.created_at
        FROM tasks t
        JOIN boards b ON b.id = t.board_id AND b.archived_at IS NULL
        JOIN board_members m ON m.board_id = t.board_id AND m.user_id = ?1
        JOIN stages s ON s.id = t.stage_id AND s.category IN ('todo', 'active')
       WHERE t.deleted_at IS NULL AND t.completed_at IS NULL
         AND EXISTS (SELECT 1 FROM task_assignees a WHERE a.task_id = t.id AND a.user_id = ?1)
+        ${after ? "AND (t.created_at > ?2 OR (t.created_at = ?2 AND t.id > ?3))" : ""}
         AND (${dispositionSql("?1")}) IN ('ready', 'merge_due')
-      ORDER BY t.created_at
-      LIMIT 50`,
+      ORDER BY t.created_at, t.id
+      LIMIT ${READY_PAGE}`,
   )
-    .bind(viewer.user.id)
-    .all<{ id: string; key: string; board_id: string; updated_at: string; resume: number }>();
+    .bind(viewer.user.id, ...(after ? [afterAt, afterId] : []))
+    .all<{ id: string; key: string; board_id: string; updated_at: string; resume: number; created_at: string }>();
   const ready: ReadyTask[] = results.map((r) => ({ id: r.id, key: r.key, boardId: r.board_id, updatedAt: r.updated_at, resume: r.resume === 1 }));
-  return json({ tasks: ready });
+  const last = results.length === READY_PAGE ? results[results.length - 1] : null;
+  return json({ tasks: ready, next: last ? `${last.created_at}|${last.id}` : null });
 }
+
+/**
+ * Ready tasks per page. A daemon that passes over a whole page (work its
+ * machine can't push, a task it already ran unchanged) reads the next with
+ * `after` (the page's `next`), so work further down is never starved by work
+ * at the top that can't start (COPL-294).
+ */
+export const READY_PAGE = 50;

@@ -47,6 +47,14 @@
 //!   after the task closed asks about finished work, and goes on as above.
 //! - Once a task has no unread items, its memory is dropped; so is that of a
 //!   message once it is read.
+//! - Ready work is Copland's word (COPL-294): a wake from `GET /api/tasks/ready`
+//!   carries the task's `updatedAt` from there, so a seen one is compared with
+//!   no read of its own. A run that failed or was interrupted had its task put
+//!   back by Copland, which the guard reads only after the finish, so the task
+//!   looks unchanged; while Copland offers it as ready, it is retried once
+//!   `retry_after` has passed, doubling with each failure in a row. Copland's
+//!   strikes still end it (blocked is never ready). A run that ended well is
+//!   not started again on the same offer.
 //! - Nothing reaches a run once it has started: what arrives while one is
 //!   going waits for the next.
 //!
@@ -54,6 +62,7 @@
 //! is still unread (and, for a message, unclaimed).
 
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use crate::api::{InboxItem, ReadyTask, TaskRef};
 use crate::runner::Brief;
@@ -113,6 +122,9 @@ pub struct Wake {
     /// Copland offers it as a merge continuation whose turn has come (COPL-293): its run carries
     /// on from the handoff, and the guard lets it through once even though the task is unchanged.
     pub resume: bool,
+    /// Copland offers it as ready work (`GET /api/tasks/ready`), as it was then (its `updatedAt`):
+    /// whether it may start is Copland's word, and the guard reads the task's state from here.
+    pub ready: Option<String>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -158,6 +170,7 @@ pub fn add_ready(plan: &mut Plan, ready: &[ReadyTask]) {
     for r in ready {
         if let Some(w) = plan.wakes.iter_mut().find(|w| w.task_id == r.id) {
             w.resume |= r.resume;
+            w.ready = Some(r.updated_at.clone());
             continue;
         }
         plan.wakes.push(Wake {
@@ -168,6 +181,7 @@ pub fn add_ready(plan: &mut Plan, ready: &[ReadyTask]) {
             mentioned: false,
             commented: false,
             resume: r.resume,
+            ready: Some(r.updated_at.clone()),
         });
     }
     plan.wakes
@@ -204,6 +218,7 @@ pub fn plan(me: &Identity, items: &[InboxItem]) -> Plan {
             mentioned: false,
             commented: false,
             resume: false,
+            ready: None,
         });
         wake.items.push(item.id.clone());
         if item.created_at < wake.oldest {
@@ -271,6 +286,21 @@ struct Memory {
     held: bool,
     /// The last run was a merge continuation's (COPL-293).
     resumed: bool,
+    /// Runs in a row on it that failed or were interrupted (COPL-294), and when it may be tried
+    /// again: Copland put the work back, so while it offers it as ready, it is retried from then.
+    failures: u32,
+    retry_at: Option<Instant>,
+}
+
+/// How long after a failed run its task is tried again (COPL-294), doubling with each failure in a
+/// row up to `RETRY_MAX`. Copland's strikes (three failed runs in a row go to blocked) still decide
+/// when a task stops being ready; this only keeps a failing one from starting again at once.
+pub const RETRY_FIRST: Duration = if cfg!(test) { Duration::from_millis(100) } else { Duration::from_secs(60) };
+pub const RETRY_MAX: Duration = if cfg!(test) { Duration::from_millis(400) } else { Duration::from_secs(30 * 60) };
+
+/// The wait before retrying after `failures` failed runs in a row.
+pub fn retry_after(failures: u32) -> Duration {
+    RETRY_FIRST.saturating_mul(1 << failures.saturating_sub(1).min(16)).min(RETRY_MAX)
 }
 
 #[derive(Debug, Default)]
@@ -300,6 +330,8 @@ impl WakeGuard {
     pub fn check(&self, wake: &Wake) -> Check {
         match self.tasks.get(&wake.task_id) {
             Some(m) if wake.resume && !m.resumed => Check::New,
+            /* A failed run's task, offered as ready again once its wait is over (COPL-294). */
+            Some(m) if wake.ready.is_some() && m.retry_at.is_some_and(|at| Instant::now() >= at) => Check::New,
             Some(m) if wake.items.iter().all(|id| m.seen.contains(id)) => Check::Seen {
                 updated_at: m.updated_at.clone(),
                 held: m.held,
@@ -328,11 +360,28 @@ impl WakeGuard {
             updated_at: None,
             held: false,
             resumed: false,
+            failures: 0,
+            retry_at: None,
         });
         memory.seen.extend(wake.items.iter().cloned());
         memory.updated_at = updated_at;
         memory.held = held;
         memory.resumed = wake.resume;
+        memory.retry_at = None;
+    }
+
+    /// How a run on the task ended, after `remember` (COPL-294): failed or interrupted, it is retried
+    /// once Copland offers it as ready again and its wait is over; ended well, the count starts over.
+    pub fn outcome(&mut self, wake: &Wake, failed: bool) {
+        let Some(memory) = self.tasks.get_mut(&wake.task_id) else {
+            return;
+        };
+        if failed {
+            memory.failures += 1;
+            memory.retry_at = Some(Instant::now() + retry_after(memory.failures));
+        } else {
+            memory.failures = 0;
+        }
     }
 
     /// The messages no run here has had and no run holds, oldest first, at most
@@ -675,6 +724,29 @@ mod tests {
         }
     }
 
+    /// COPL-294: a failed run's task, offered as ready again with nothing new, is retried once its
+    /// wait is over, the wait doubling with each failure in a row; a run that ended well isn't.
+    #[test]
+    fn a_failed_run_is_retried_after_its_wait_and_a_good_one_is_not() {
+        let mut g = WakeGuard::default();
+        let mut p = Plan::default();
+        add_ready(&mut p, &[ready("t1", "T-1", "2026-10-03T09:00:00Z")]);
+        let w = p.wakes[0].clone();
+        g.remember(&w, Some("2026-10-03T09:00:00Z".into()), false);
+        g.outcome(&w, false);
+        assert!(matches!(g.check(&w), Check::Seen { .. }), "ended well: not again unchanged");
+        g.remember(&w, Some("2026-10-03T09:00:00Z".into()), false);
+        g.outcome(&w, true);
+        assert!(matches!(g.check(&w), Check::Seen { .. }), "failed: not at once");
+        std::thread::sleep(retry_after(1));
+        assert_eq!(g.check(&w), Check::New, "failed: again once its wait is over");
+        /* Only while Copland offers it as ready: an inbox wake alone isn't a retry. */
+        let inbox = Wake { ready: None, ..w.clone() };
+        assert!(matches!(g.check(&inbox), Check::Seen { .. }));
+        assert_eq!(retry_after(2), retry_after(1) * 2);
+        assert_eq!(retry_after(30), RETRY_MAX);
+    }
+
     #[test]
     fn ready_work_wakes_without_inbox_items_once_until_it_changes() {
         let mut p = Plan::default();
@@ -686,6 +758,7 @@ mod tests {
             mentioned: false,
             commented: false,
             resume: false,
+            ready: None,
         });
         add_ready(
             &mut p,

@@ -262,6 +262,31 @@ for (const [name, partial, want] of [
   t(`the SQL and the pure rule agree on all ${total} combinations`, mismatched === 0);
 }
 
+/* Paged (COPL-294): with more ready work than a page holds, `after` walks the rest, each task once. */
+{
+  const env = { DB: d1(db) } as unknown as Parameters<typeof getReady>[0];
+  const viewer = { user: { id: "dev" } } as Parameters<typeof getReady>[1];
+  const seen: string[] = [];
+  let after: string | null = null;
+  let pages = 0;
+  do {
+    const url = new URL(`https://x.test/api/tasks/ready${after ? `?after=${encodeURIComponent(after)}` : ""}`);
+    const page = (await (await getReady(env, viewer, url)).json()) as { tasks: Array<{ id: string }>; next: string | null };
+    seen.push(...page.tasks.map((r) => r.id));
+    after = page.next;
+    pages++;
+  } while (after && pages < 1000);
+  const { results } = (await env.DB.prepare(
+    `SELECT t.id, (${dispositionSql("?1")}) AS d FROM tasks t JOIN stages s ON s.id = t.stage_id
+       JOIN task_assignees a ON a.task_id = t.id AND a.user_id = ?1 WHERE t.board_id IN ('gh', 'plain')`,
+  )
+    .bind("dev")
+    .all<{ id: string; d: string }>()) as { results: Array<{ id: string; d: string }> };
+  const want = results.filter((r) => (r.d === "ready" || r.d === "merge_due") && r.id).map((r) => r.id);
+  t(`more ready work than a page: ${pages} pages, each task once`, pages > 1 && new Set(seen).size === seen.length);
+  t("and every ready task on one of them", want.length === seen.length && want.every((id) => seen.includes(id)));
+}
+
 let failed = 0;
 for (const [name, pass] of cases) {
   if (!pass) {
