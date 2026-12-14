@@ -1452,7 +1452,6 @@ mod tests {
             code_dir: "/tmp/copland-code".into(),
             max_runs: 10,
             account: None,
-            resume_chains: false,
         }
     }
 

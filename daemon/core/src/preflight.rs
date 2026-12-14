@@ -1417,7 +1417,6 @@ mod tests {
             code_dir: "/tmp/copland-code".into(),
             max_runs: 1,
             account: None,
-            resume_chains: false,
         };
         let said = |name: &str, on_path, logged_in| RuntimeCapability {
             name: name.into(),

@@ -27,9 +27,6 @@ pub struct Usage {
     pub turns: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
-    /// The run resumed an earlier session: a chain's next task, carrying on in the last one's
-    /// (`chain.rs`, COPL-189). The daemon sets it; the runtime's result doesn't say.
-    pub resumed: bool,
     /// The run started fresh from a handoff another session wrote (COPL-241): the daemon sets it
     /// when the prompt carried one. Sent only when true, so a server older than that, which
     /// refuses a field it doesn't know, still takes the rest.
@@ -94,8 +91,6 @@ pub struct Result {
     /// without `--output-format json`, or why there is none.
     pub text: String,
     pub usage: Usage,
-    /// The session it ran in, which a chain's next task can resume (COPL-189).
-    pub session: Option<String>,
 }
 
 /// The result, when `line` is Claude Code's JSON one (`"type":"result"` with its usage); None for
@@ -153,10 +148,8 @@ pub fn read_line(line: &str) -> Option<Result> {
                 .filter(|c| c.is_finite() && *c >= 0.0),
             turns: v.get("num_turns").and_then(Value::as_u64),
             duration_ms: v.get("duration_ms").and_then(Value::as_u64),
-            resumed: false,
             from_handoff: false,
         },
-        session: v.get("session_id").and_then(Value::as_str).map(str::to_string),
     })
 }
 
@@ -171,7 +164,6 @@ mod tests {
     fn reads_claude_codes_result() {
         let r = read_line(CLAUDE).unwrap();
         assert_eq!(r.text, "ok");
-        assert_eq!(r.session.as_deref(), Some("7006f296"));
         assert_eq!(
             r.usage,
             Usage {
@@ -182,7 +174,6 @@ mod tests {
                 cost_usd: Some(0.0169698),
                 turns: Some(1),
                 duration_ms: Some(1488),
-                resumed: false,
                 from_handoff: false,
             }
         );
@@ -254,7 +245,7 @@ mod tests {
             serde_json::to_value(&r.usage).unwrap(),
             serde_json::json!({
                 "inputTokens": 2, "outputTokens": 4, "cacheReadTokens": 649, "cacheWriteTokens": 2094,
-                "costUsd": 0.0169698, "turns": 1, "durationMs": 1488, "resumed": false
+                "costUsd": 0.0169698, "turns": 1, "durationMs": 1488
             })
         );
     }

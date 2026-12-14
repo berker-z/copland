@@ -237,18 +237,10 @@ docs/DESIGN.md under Touch.
       --output-format json` result, and a fake runtime through the runner;
       no daemon run has reported one to a deployed Copland yet. Codex runs
       send no usage (it reports it only in `codex exec --json`'s events),
-      and only a chain's resumed Claude Code run sets `resumed` (COPL-189). A run
+      and the daemon no longer sets `resumed` (COPL-190). A run
       the daemon stops (its review_first PR open five minutes, COPL-193, the
       ceiling, a stop from the box) never prints its result, so it reports
       nothing either.
-- [ ] Chains (COPL-189, `resume_chains`) were tested with git worktrees in
-      `cargo test`, and a fake `claude` through the sandbox for the
-      `--resume` argv, the prompt and `resumed`; no real chain has run yet.
-      Untried: `claude --resume` on a session file copied to the worktree's
-      new project folder (the daemon copies it because Claude Code finds
-      sessions by directory), and whether a resumed chain costs more than a
-      cold one, which is the decision task's to compare. Codex resumes
-      nothing (`--ephemeral`); `codex exec resume` would be its equivalent.
 - [ ] A runtime that calls `finish_run` completed itself, with its task still
       active, isn't caught by the daemon's check for unfinished runs
       (COPL-147): a finished run can't be finished again as failed, so the
@@ -768,8 +760,11 @@ docs/DESIGN.md under Touch.
   `handoff: true` and wrote a new `## Handoff` note is followed at once by
   a fresh session on the story, in the same worktree and slot, quoting the
   note; no strike, and the box says "handed off". No new note, or more than
-  `HANDOFFS_MAX` (5) in a row with no task closed, ends it as unfinished.
-  `resume_chains` stays only for the comparison with handoffs (COPL-190)
+  `HANDOFFS_MAX` (5) in a row with no task closed, ends it as unfinished
+- `resume_chains` is gone (COPL-190, daemon): no run resumes a session, a
+  standalone task's worktree goes when it closes, and only a closed story's
+  is kept for the story waiting on it. A config that still sets it loads
+  with a warning
 - [ ] A lane ended for a bad handoff isn't put back by the daemon (its
       runtime already finished the run, so its claims are gone); the
       stranded-work sweep returns it to todo within the hour instead, with
