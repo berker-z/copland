@@ -7,6 +7,16 @@ remote migrations, Worker). By hand: `npm run deploy`.
 
 ## Next session
 
+### Desk (proof of concept, COPL-246)
+
+A chat in the app, backed by a small model, that reads boards and steers
+agents. It ends in a keep-or-drop call (COPL-248), so it is built to be
+removable: its agent and its tables come out with one migration.
+
+- [x] Every person has a `/desk` agent, made on first use (COPL-252,
+      `src/worker/repo/desk.ts`).
+- [ ] Nothing merged yet: the branches `copl-252-…` onwards are stacked.
+
 ### Phones and small screens
 
 Built and checked at 390px in a desktop browser, which is not a touchscreen:

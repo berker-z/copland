@@ -35,15 +35,17 @@ interface PartyRow {
   kind: "person" | "agent";
   owner_id: string | null;
   work_from: "owner" | "members" | null;
+  desk: number | null;
 }
 
-const PARTY = `SELECT u.id, u.handle, u.kind, u.owner_id, a.work_from FROM users u LEFT JOIN agents a ON a.user_id = u.id`;
+const PARTY = `SELECT u.id, u.handle, u.kind, u.owner_id, a.work_from, a.desk FROM users u LEFT JOIN agents a ON a.user_id = u.id`;
 
 const party = (row: PartyRow): MessageParty => ({
   id: row.id,
   kind: row.kind,
   ownerId: row.owner_id,
   ...(row.work_from ? { workFrom: row.work_from } : {}),
+  ...(row.desk === 1 ? { desk: true } : {}),
 });
 
 /** A live principal by id or handle, or a 404 that says nothing about who exists. */
@@ -183,6 +185,7 @@ export async function postMessage(request: Request, env: Env, viewer: Viewer, ch
 
 interface CandidateRow extends UserRow {
   work_from: "owner" | "members";
+  desk: number;
   shares: number;
 }
 
@@ -207,7 +210,7 @@ export async function getRecipients(env: Env, viewer: Viewer): Promise<Response>
   if (!sender) throw notFound("No such user");
   const { results } = await db
     .prepare(
-      `SELECT u.*, a.work_from,
+      `SELECT u.*, a.work_from, a.desk,
               EXISTS (SELECT 1 FROM board_members p
                         JOIN board_members m ON m.board_id = p.board_id AND m.user_id = u.id
                         JOIN board_members o ON o.board_id = p.board_id AND o.user_id = u.owner_id

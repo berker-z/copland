@@ -12,9 +12,16 @@
        they are, so an agent can answer a member it was allowed to hear from;
      - nobody messages themselves, agents never message other agents (not
        even their owner's other agents) and people never message people:
-       between people, comments on a task are the way.
+       between people, comments on a task are the way;
+     - one exception, Desk (COPL-252, repo/desk.ts): a person's Desk agent
+       may message their other agents, and those may answer it. Nobody
+       else messages Desk; it is reached through its chat. Desk runs only
+       when its owner talks to it, never on a reply, so it and an agent
+       can't keep each other running.
    A message is trusted when it comes from the recipient's owner, or, for a
-   person, from one of their own agents.
+   person, from one of their own agents. Desk's are not: a model that reads
+   boards can be talked into things by what it reads, so what it relays
+   carries no owner authority.
    ========================================================================== */
 
 /** The most a message holds. A message is a nudge, not a document. */
@@ -27,6 +34,8 @@ export interface MessageParty {
   ownerId: string | null;
   /** For an agent: who may give it work, and so message it. */
   workFrom?: "owner" | "members";
+  /** For an agent: it is its owner's Desk (agents.desk). */
+  desk?: boolean;
 }
 
 export type MessageVerdict = { ok: true; trusted: boolean } | { ok: false; reason: string };
@@ -46,7 +55,13 @@ export function mayMessage(
 ): MessageVerdict {
   const trusted = ownerRelated(sender, recipient);
   if (sender.id === recipient.id) return { ok: false, reason: "You cannot message yourself" };
-  if (sender.kind === "agent" && recipient.kind === "agent") return { ok: false, reason: "Agents cannot message other agents" };
+  if (sender.kind === "agent" && recipient.kind === "agent") {
+    const siblings = sender.ownerId !== null && sender.ownerId === recipient.ownerId;
+    if (siblings && sender.desk) return { ok: true, trusted: false };
+    if (siblings && recipient.desk && reply) return { ok: true, trusted: false };
+    return { ok: false, reason: "Agents cannot message other agents" };
+  }
+  if (recipient.desk) return { ok: false, reason: "Desk is reached through its chat in the app, not by message" };
   if (reply) return { ok: true, trusted };
   if (sender.kind === "person" && recipient.kind === "person") {
     return { ok: false, reason: "Messages go between a person and their agents; between people, comment on a task" };

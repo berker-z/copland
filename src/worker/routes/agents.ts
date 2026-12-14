@@ -37,6 +37,7 @@ import { badRequest, conflict, forbidden, json, notFound, nowIso, readJson } fro
 import type { Changes } from "../live";
 import { boardAudience } from "../repo/boards";
 import { createAgent } from "../repo/agents";
+import { DESK_NAME } from "../repo/desk";
 import { claimedBoards, endRunsStatements, listRuns } from "../repo/runs";
 import { findUserById, peopleAudience, rowToUser, type UserRow } from "../repo/users";
 import { listTokens } from "../tokens";
@@ -118,6 +119,8 @@ export function parseName(raw: unknown): string {
   const name = normalizeHandle(raw);
   const problem = handleProblem(name);
   if (problem) throw badRequest(problem.replace("A handle", "A name"));
+  /* Desk's own (repo/desk.ts), made when you first use Desk. */
+  if (name === DESK_NAME) throw badRequest(`\`${DESK_NAME}\` is kept for the agent the Desk chat acts as`);
   return name;
 }
 
@@ -159,7 +162,8 @@ export async function patchAgent(request: Request, env: Env, viewer: Viewer, id:
   const statements: D1PreparedStatement[] = [];
   let renamed = false;
 
-  if (body.name !== undefined) {
+  /* Desk keeping its own name is no rename (parseName keeps "desk" for it). */
+  if (body.name !== undefined && !(typeof body.name === "string" && normalizeHandle(body.name) === agent.name)) {
     const name = parseName(body.name);
     if (name !== agent.name) {
       const handle = `${viewer.user.handle}/${name}`;

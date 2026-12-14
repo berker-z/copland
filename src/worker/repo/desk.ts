@@ -1,0 +1,100 @@
+/* ============================================================================
+   Desk's agent (COPL-252, migrations/0041_desk.sql): "<handle>/desk", the
+   identity the Desk chat acts as (desk.ts, COPL-253).
+   ----------------------------------------------------------------------------
+   Made the first time its owner uses Desk, and an ordinary agent after that:
+   no grants (so none of the owner's notes or calendar unless they tick them
+   on its page), work only from its owner, and the role cap on every board
+   (access.ts). It joins the owner's boards as an editor, capped at the
+   owner's own role there, and the boards they join later, each once: a
+   board it was taken off stays without it (desk_boards). Pausing it in
+   settings stops Desk; deleting it makes a fresh one on next use.
+
+   It has no tokens. The Desk object builds its viewer straight from this
+   row (deskViewer), so runs and claims, which hang off a token, are out of
+   its reach, as they should be: Desk steers, it doesn't execute.
+   ========================================================================== */
+
+import type { Viewer } from "@/domain/types";
+import { conflict, forbidden } from "../http";
+import type { Changes } from "../live";
+import { agentContext, createAgent } from "./agents";
+import { boardAudience } from "./boards";
+import { findUserById, rowToUser, type UserRow } from "./users";
+
+export const DESK_NAME = "desk";
+export const DESK_DESCRIPTION =
+  "Desk: the chat in the Copland app. It reads your boards, comments, moves cards and messages your agents when you ask it to there, and proposes new cards for you to approve. It never runs code.";
+
+const LIVE_DESK = `SELECT u.* FROM users u JOIN agents a ON a.user_id = u.id
+  WHERE u.owner_id = ?1 AND a.desk = 1 AND u.disabled_at IS NULL`;
+
+/** The person's live Desk agent, or null when they have none yet. */
+export async function findDesk(db: D1Database, ownerId: string): Promise<UserRow | null> {
+  return db.prepare(LIVE_DESK).bind(ownerId).first<UserRow>();
+}
+
+/**
+ * The person's Desk agent, made now if they have none: "<handle>/desk",
+ * marked as Desk, no grants, work from its owner. Refused when the name is
+ * one of their own agents' already, rather than taking that agent over.
+ */
+export async function ensureDesk(db: D1Database, owner: UserRow): Promise<UserRow> {
+  if (owner.kind !== "person") throw forbidden("Only people have a Desk");
+  const found = await findDesk(db, owner.id);
+  if (found) return found;
+  let id: string;
+  try {
+    id = await createAgent(db, owner, DESK_NAME, DESK_DESCRIPTION);
+  } catch (error) {
+    /* Two first uses at once: the other one made it. */
+    const raced = await findDesk(db, owner.id);
+    if (raced) return raced;
+    if (error instanceof Error && /already have an agent/.test(error.message)) {
+      throw conflict(`Desk acts as \`${owner.handle}/${DESK_NAME}\`, and you already have an agent called \`${DESK_NAME}\`. Rename it in settings › agents to use Desk.`);
+    }
+    throw error;
+  }
+  await db.prepare(`UPDATE agents SET desk = 1 WHERE user_id = ?1`).bind(id).run();
+  const row = await findUserById(db, id);
+  if (!row) throw new Error("Desk's agent vanished as it was made");
+  return row;
+}
+
+/**
+ * Put Desk on the owner's boards it was never put on (not archived), as an
+ * editor; the role cap holds it at the owner's role. Each board once, so one
+ * the owner took it off stays without it. Returns the boards it joined.
+ */
+export async function joinDeskBoards(db: D1Database, desk: UserRow, changes: Changes): Promise<string[]> {
+  if (!desk.owner_id) return [];
+  const { results } = await db
+    .prepare(
+      `SELECT m.board_id FROM board_members m JOIN boards b ON b.id = m.board_id AND b.archived_at IS NULL
+        WHERE m.user_id = ?1
+          AND NOT EXISTS (SELECT 1 FROM desk_boards d WHERE d.agent_id = ?2 AND d.board_id = m.board_id)`,
+    )
+    .bind(desk.owner_id, desk.id)
+    .all<{ board_id: string }>();
+  const boards = results.map((r) => r.board_id);
+  if (!boards.length) return [];
+  await db.batch(
+    boards.flatMap((board) => [
+      db.prepare(`INSERT OR IGNORE INTO board_members (board_id, user_id, role) VALUES (?1, ?2, 'editor')`).bind(board, desk.id),
+      db.prepare(`INSERT OR IGNORE INTO desk_boards (agent_id, board_id) VALUES (?1, ?2)`).bind(desk.id, board),
+    ]),
+  );
+  changes.notify([desk.owner_id], "agents");
+  for (const board of boards) changes.board(await boardAudience(db, board), { board }, "boards");
+  return boards;
+}
+
+/**
+ * Desk's viewer: its agent, with its owner and grants, and no token. Null
+ * when it may not act (paused, or its owner disabled), like a paused
+ * agent's tokens.
+ */
+export async function deskViewer(db: D1Database, desk: UserRow): Promise<Viewer | null> {
+  const agent = await agentContext(db, desk);
+  return agent ? { user: rowToUser(desk), agent } : null;
+}
