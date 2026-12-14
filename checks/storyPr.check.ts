@@ -107,6 +107,18 @@ t("and the story", stage("story") === "done");
 t("and nothing it doesn't name", stage("other") === "todo");
 t("each shows the PR merged", rows("pull").every((r) => r.state === "merged"));
 
+/* The merge lands on main: its commits name the story's tasks, and main is no branch of theirs. */
+await onPush(env, hook, {
+  ref: "refs/heads/main",
+  after: "m1",
+  repository: { default_branch: "main" },
+  commits: [
+    { message: "Merge pull request #9 from sam/bb-1-the-story", distinct: true },
+    { message: "BB-2, BB-4 and BB-3", distinct: true },
+  ],
+}, NOW);
+t("a push to the default branch links no task its commits name", !rows("branch").some((r) => r.head_sha === "m1"));
+
 await onPush(env, hook, { ref: `refs/heads/${BRANCH}`, deleted: true, after: "0000000" }, NOW);
 t("the branch deleted closes it on every task, the cards its commits named too", rows("branch").every((r) => r.state === "closed"));
 

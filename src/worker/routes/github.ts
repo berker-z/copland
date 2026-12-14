@@ -372,16 +372,19 @@ export function upsertCode(
  * by the messages of the commits new in this push, which is how a lane's
  * cards, committed one after another on their story's one branch, get that
  * branch as their code. Commits a push only brings over from elsewhere (main
- * merged in) aren't distinct, so they name nothing. Every task already on
+ * merged in) aren't distinct, so they name nothing, and neither does any
+ * commit pushed to the default branch, where merges land. Every task already on
  * the branch moves with it: its head, and closed once it is deleted.
  */
 export async function onPush(env: Env, hook: HookRow, payload: Payload, now: string): Promise<string[]> {
   const branch = payload.ref?.startsWith("refs/heads/") ? payload.ref.slice("refs/heads/".length) : null;
   if (!branch) return [];
   const named = new Set(keysIn(hook.board_key, branch));
-  const mentioned = payload.deleted
-    ? []
-    : (payload.commits ?? []).filter((c) => c.distinct !== false).flatMap((c) => keysIn(hook.board_key, c.message ?? ""));
+  /* The default branch is where work lands, not where it is done: a merge's commits name tasks there too. */
+  const mentioned =
+    payload.deleted || branch === payload.repository?.default_branch
+      ? []
+      : (payload.commits ?? []).filter((c) => c.distinct !== false).flatMap((c) => keysIn(hook.board_key, c.message ?? ""));
   const tasks = await tasksNumbered(env, hook, [...new Set([...named, ...mentioned])]);
   const url = `https://github.com/${hook.repo}/tree/${branch.split("/").map(encodeURIComponent).join("/")}`;
   const sha = payload.deleted ? null : (payload.after ?? null);
