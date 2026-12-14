@@ -16,11 +16,11 @@
    pending while the branch is behind main, or while the overlap hasn't been
    re-checked against this very main (revalidate, routes/github.ts); green
    otherwise. Branch protection requires it, so no runtime can merge past it.
-   An overlap of DRIFT_HEAVY files or more not yet re-checked also puts a
-   comment on the task (domain/github.ts driftNotice), as the person who
-   connected the repo, "via GitHub", once per overlap: it reaches the task's
-   assignees, which wakes an agent's daemon to bring main in, re-check and
-   merge. It never makes the task review first: only a person chooses that
+   An overlap of DRIFT_HEAVY files or more not yet re-checked also puts
+   Copland's notice on the task (domain/github.ts driftNotice), "via
+   GitHub", once per overlap: it reaches the task's agent assignees and
+   nobody else (COPL-275), which wakes an agent's daemon to bring main in,
+   re-check and merge. It never makes the task review first: only a person chooses that
    (COPL-194).
 
    Measured against the default branch, for PRs into it: a story's one PR
@@ -39,9 +39,8 @@ import { badRequest, conflict, HttpError, json, readJson } from "./http";
 import { branchHead, compare, postStatus, pullBase, repoDefaultBranch, repoToken } from "./githubApp";
 import { Changes } from "./live";
 import { boardAudience, bumped, taskChange } from "./repo/boards";
-import { findUserById, rowToUser } from "./repo/users";
 import { asVia } from "./tokens";
-import { postComment } from "./routes/comments";
+import { postComment, postDriftNotice } from "./routes/comments";
 import { taskFor } from "./routes/tasks";
 
 export const DRIFT_CONTEXT = "copland/drift";
@@ -133,20 +132,16 @@ export async function measureDrift(env: Env, ctx: ExecutionContext, pr: PullRef,
   return drift;
 }
 
-/** Comment on the PR's open tasks when the overlap is heavy and new, as whoever connected the repo, "via GitHub". */
+/**
+ * Tell the PR's open tasks' agent assignees when the overlap is heavy and
+ * new: Copland's drift notice (routes/comments.ts postDriftNotice), "via
+ * GitHub", which nobody else's inbox gets (COPL-275).
+ */
 export async function noticeDrift(env: Env, rows: PullRow[], drift: Drift, changes: Changes): Promise<void> {
   for (const row of rows.filter((r) => !r.completed_at)) {
     const text = driftNotice(row.drift ? (JSON.parse(row.drift) as Drift) : null, drift);
     if (!text) continue;
-    const person = await findUserById(env.DB, row.connected_by);
-    if (!person || person.disabled_at) continue;
-    const viewer: Viewer = { user: rowToUser(person) };
-    const comment = new Request("https://copland.invalid/", { method: "POST", body: JSON.stringify({ text }) });
-    try {
-      await asVia("GitHub", () => postComment(comment, env, viewer, row.task_id, changes));
-    } catch (error) {
-      if (!(error instanceof HttpError)) throw error;
-    }
+    await asVia("GitHub", () => postDriftNotice(env, row.task_id, row.connected_by, text, changes));
   }
 }
 

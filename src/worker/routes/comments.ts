@@ -10,6 +10,13 @@
    A new comment also reaches the task's other participants as "commented";
    editing one reaches only whoever it newly names.
 
+   Two kinds reach fewer people (COPL-275). A handoff (first line
+   HANDOFF_MARKER, domain/runs.ts isHandoff) is for the next run, which
+   reads the thread: it reaches no inbox, mentions in it included. A drift
+   notice (kind 'drift', postDriftNotice) is Copland's: shown as copland's,
+   it reaches only the task's agent assignees, and its author (whoever
+   connected the repo) doesn't become a participant through it.
+
    A new comment can carry images (attachments: [key], COPL-117): uploads
    claimed like a task attachment's, written in the same batch as the
    comment, so it goes in with all of them or not at all. They are rows of
@@ -22,8 +29,8 @@
    ========================================================================== */
 
 import { isCommentImage, parseCommentImages } from "@/domain/commentImages";
-import { shortRunId } from "@/domain/runs";
-import type { Comment, CommentAttachment, TaskEvent, Viewer } from "@/domain/types";
+import { isHandoff, shortRunId } from "@/domain/runs";
+import type { Comment, CommentAttachment, CommentKind, TaskEvent, Viewer } from "@/domain/types";
 import { requireBoard } from "../access";
 import type { Env } from "../env";
 import { badRequest, forbidden, json, notFound, nowIso, readJson } from "../http";
@@ -33,6 +40,7 @@ import { claimUpload, PREFIX } from "./attachments";
 import { inboxAudience, inboxStatements, mentionedIn, participantsOf, type NewInboxItem } from "../repo/inbox";
 import { eventStatement } from "../repo/tasks";
 import { avatarUrl } from "../repo/users";
+import { currentRun } from "../tokens";
 
 const TEXT_MAX = 5000;
 
@@ -60,7 +68,7 @@ async function listComments(db: D1Database, taskId: string): Promise<Comment[]> 
   const [comments, mentions, images] = await Promise.all([
     db
       .prepare(
-        `SELECT c.id, c.task_id, c.author_id, u.handle AS author_handle, u.avatar_key AS author_avatar, c.text, c.created_at, c.edited_at
+        `SELECT c.id, c.task_id, c.author_id, u.handle AS author_handle, u.avatar_key AS author_avatar, c.text, c.created_at, c.edited_at, c.kind, c.run_id
            FROM comments c JOIN users u ON u.id = c.author_id
           WHERE c.task_id = ?1 ORDER BY c.created_at`,
       )
@@ -74,6 +82,8 @@ async function listComments(db: D1Database, taskId: string): Promise<Comment[]> 
         text: string;
         created_at: string;
         edited_at: string | null;
+        kind: "drift" | null;
+        run_id: string | null;
       }>(),
     db
       .prepare(
@@ -98,19 +108,30 @@ async function listComments(db: D1Database, taskId: string): Promise<Comment[]> 
     list.push({ id: r.id, name: r.name, type: r.mime, size: r.size, url: `/api/attachments/${r.key}` });
     imagesOf.set(r.comment_id, list);
   }
-  return comments.results.map((r) => ({
-    id: r.id,
-    taskId: r.task_id,
-    authorId: r.author_id,
-    authorHandle: r.author_handle,
-    authorAvatar: avatarUrl(r.author_avatar),
-    text: r.text,
-    mentions: mentions.results.filter((m) => m.comment_id === r.id).map((m) => ({ id: m.id, handle: m.handle })),
-    attachments: imagesOf.get(r.id) ?? [],
-    createdAt: r.created_at,
-    editedAt: r.edited_at,
-  }));
+  return comments.results.map((r) => {
+    const kind = commentKind(r.kind, r.text);
+    const copland = kind === "drift";
+    return {
+      id: r.id,
+      taskId: r.task_id,
+      authorId: r.author_id,
+      authorHandle: copland ? COPLAND_AUTHOR : r.author_handle,
+      authorAvatar: copland ? null : avatarUrl(r.author_avatar),
+      text: r.text,
+      mentions: mentions.results.filter((m) => m.comment_id === r.id).map((m) => ({ id: m.id, handle: m.handle })),
+      attachments: imagesOf.get(r.id) ?? [],
+      createdAt: r.created_at,
+      editedAt: r.edited_at,
+      kind,
+      run: r.run_id ? shortRunId(r.run_id) : null,
+    };
+  });
 }
+
+/** Who Copland's own comments show as: a reserved handle (domain/handle.ts), so nobody's. */
+export const COPLAND_AUTHOR = "copland";
+
+const commentKind = (stored: "drift" | null, text: string): CommentKind => stored ?? (isHandoff(text) ? "handoff" : "comment");
 
 export async function getComments(env: Env, viewer: Viewer, taskId: string) {
   await boardOfTask(env.DB, viewer, taskId);
@@ -160,14 +181,16 @@ export async function postComment(request: Request, env: Env, viewer: Viewer, ta
   const text = parseText(body.text);
   const images = await claimImages(env, viewer, body.attachments);
   const id = crypto.randomUUID();
-  const named = mentionedIn(text, await listMembers(db, board.id));
+  /* A handoff is for the next run, which reads the thread: nobody's inbox, a name in it included. */
+  const handoff = isHandoff(text);
+  const named = handoff ? [] : mentionedIn(text, await listMembers(db, board.id));
   const mentions = mentionStatements(db, viewer, board.id, taskId, id, named);
   // Everyone else taking part hears about it too, once: a mention outranks it.
-  const commented: NewInboxItem[] = (await participantsOf(db, taskId))
+  const commented: NewInboxItem[] = (handoff ? [] : await participantsOf(db, taskId))
     .filter((uid) => !named.includes(uid))
     .map((userId) => ({ userId, kind: "commented", boardId: board.id, taskId, commentId: id, actorId: viewer.user.id }));
   const version = await bumped(db, board.id, [
-    db.prepare(`INSERT INTO comments (id, task_id, author_id, text) VALUES (?1, ?2, ?3, ?4)`).bind(id, taskId, viewer.user.id, text),
+    db.prepare(`INSERT INTO comments (id, task_id, author_id, text, run_id) VALUES (?1, ?2, ?3, ?4, ?5)`).bind(id, taskId, viewer.user.id, text, currentRun()),
     /* A key claimed twice at once loses here, on attachments.key UNIQUE, and takes its comment with it. */
     ...images.map((f) =>
       db
@@ -186,11 +209,43 @@ export async function postComment(request: Request, env: Env, viewer: Viewer, ta
   return json(await listComments(db, taskId), { status: 201 });
 }
 
+/**
+ * Copland's drift notice on a task (COPL-275, worker/drift.ts noticeDrift):
+ * a comment of kind 'drift', kept under `authorId` (whoever connected the
+ * repo) for the record but shown as copland's. It reaches the task's agent
+ * assignees still on its board and nobody else: they are the ones who bring
+ * main in. No mentions, no event in the history under a person's name.
+ * Returns the agents it reached.
+ */
+export async function postDriftNotice(env: Env, taskId: string, authorId: string, text: string, changes: Changes): Promise<string[]> {
+  const db = env.DB;
+  const task = await db.prepare(`SELECT board_id FROM tasks WHERE id = ?1 AND deleted_at IS NULL`).bind(taskId).first<{ board_id: string }>();
+  if (!task) return [];
+  const { results } = await db
+    .prepare(
+      `SELECT a.user_id FROM task_assignees a
+         JOIN users u ON u.id = a.user_id AND u.kind = 'agent'
+         JOIN board_members bm ON bm.board_id = ?2 AND bm.user_id = a.user_id
+        WHERE a.task_id = ?1`,
+    )
+    .bind(taskId, task.board_id)
+    .all<{ user_id: string }>();
+  const id = crypto.randomUUID();
+  const items: NewInboxItem[] = results.map((r) => ({ userId: r.user_id, kind: "commented", boardId: task.board_id, taskId, commentId: id, actorId: authorId }));
+  const version = await bumped(db, task.board_id, [
+    db.prepare(`INSERT INTO comments (id, task_id, author_id, text, kind) VALUES (?1, ?2, ?3, ?4, 'drift')`).bind(id, taskId, authorId, text),
+    ...inboxStatements(db, items),
+  ]);
+  changes.board(await boardAudience(db, task.board_id), await taskChange(db, task.board_id, version, [taskId]));
+  changes.notify(inboxAudience(items), "inbox");
+  return inboxAudience(items);
+}
+
 async function commentFor(db: D1Database, viewer: Viewer, id: string) {
   const row = await db
-    .prepare(`SELECT id, task_id, author_id FROM comments WHERE id = ?1`)
+    .prepare(`SELECT id, task_id, author_id, kind FROM comments WHERE id = ?1`)
     .bind(id)
-    .first<{ id: string; task_id: string; author_id: string }>();
+    .first<{ id: string; task_id: string; author_id: string; kind: "drift" | null }>();
   if (!row) throw notFound("No such comment");
   const board = await boardOfTask(db, viewer, row.task_id);
   return { row, board };
@@ -204,13 +259,13 @@ async function commentFor(db: D1Database, viewer: Viewer, id: string) {
 export async function patchComment(request: Request, env: Env, viewer: Viewer, id: string, changes: Changes) {
   const db = env.DB;
   const { row, board } = await commentFor(db, viewer, id);
-  if (row.author_id !== viewer.user.id) throw forbidden("Only the author can edit a comment");
+  if (row.author_id !== viewer.user.id || row.kind) throw forbidden("Only the author can edit a comment");
   const text = parseText((await readJson(request)).text);
   const { results: before } = await db
     .prepare(`SELECT user_id FROM comment_mentions WHERE comment_id = ?1`)
     .bind(id)
     .all<{ user_id: string }>();
-  const now = mentionedIn(text, await listMembers(db, board.id));
+  const now = isHandoff(text) ? [] : mentionedIn(text, await listMembers(db, board.id));
   const kept = new Set(before.map((b) => b.user_id));
   const mentions = mentionStatements(db, viewer, board.id, row.task_id, id, now.filter((uid) => !kept.has(uid)));
   const dropped = [...kept].filter((uid) => !now.includes(uid));

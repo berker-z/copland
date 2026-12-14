@@ -172,7 +172,7 @@ export async function postRunNews(env: Env, viewer: Viewer): Promise<Response> {
   const since = run.heard_until ?? run.started_at;
   const { results } = await db
     .prepare(
-      `SELECT i.id, i.kind, b.key || '-' || t.number AS task, u.handle AS by, i.via, cm.text, i.created_at AS at
+      `SELECT i.id, i.kind, b.key || '-' || t.number AS task, CASE WHEN cm.kind = 'drift' THEN 'copland' ELSE u.handle END AS by, i.via, cm.text, i.created_at AS at
          FROM inbox_items i
          JOIN task_claims c ON c.task_id = i.task_id AND c.run_id = ?2
          JOIN runs r ON r.id = c.run_id

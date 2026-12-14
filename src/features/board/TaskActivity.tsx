@@ -3,7 +3,8 @@
    ----------------------------------------------------------------------------
    Comments are plain text with line breaks kept, and their images under
    it (CommentImages.tsx): paste or drop one on the box to add it.
-   Ctrl/Cmd+Enter posts. While a run holds the task, a line above the box
+   Handoffs and Copland's drift notices are folded to one line
+   (FoldedComment, COPL-275). Ctrl/Cmd+Enter posts. While a run holds the task, a line above the box
    says when a comment will reach it (COPL-139).
    History reads the event log; field changes are spelled out in words
    rather than dumped as JSON, since the log is for people.
@@ -11,7 +12,7 @@
 
 import { useState } from "react";
 import { Avatar } from "@/ui/Avatar";
-import type { BoardDetail, Task, TaskEvent } from "@/domain/types";
+import type { BoardDetail, Comment, Task, TaskEvent } from "@/domain/types";
 import { useCommentEdits, useComments, useTaskEvents } from "@/lib/boardEdits";
 import { useMe } from "@/lib/queries";
 import { when } from "@/ui/tone";
@@ -113,7 +114,9 @@ export function TaskActivity({ detail, task }: { detail: BoardDetail; task: Task
 
       {tab === "comments" && (
         <>
-          {comments.data?.map((c) => (
+          {comments.data?.map((c) => c.kind !== "comment" ? (
+            <FoldedComment key={c.id} comment={c} canDelete={isOwner || (c.kind === "handoff" && c.authorId === me.data?.user.id)} onDelete={() => edits.remove.mutate(c.id)} />
+          ) : (
             <div key={c.id} className="group/comment mb-3">
               <div className="flex items-baseline gap-2 text-xs">
                 <Avatar user={{ handle: c.authorHandle, avatar: c.authorAvatar }} size={16} className="self-center" />
@@ -206,6 +209,39 @@ export function TaskActivity({ detail, task }: { detail: BoardDetail; task: Task
             </li>
           ))}
         </ul>
+      )}
+    </div>
+  );
+}
+
+/**
+ * A comment for agents rather than people (COPL-275): a run's handoff, or
+ * Copland's drift notice. One line until clicked, since nobody reading the
+ * thread needs it, and neither reached anyone's inbox but the agents'.
+ */
+function FoldedComment({ comment: c, canDelete, onDelete }: { comment: Comment; canDelete: boolean; onDelete: () => void }) {
+  const [open, setOpen] = useState(false);
+  const label =
+    c.kind === "drift" ? "drift notice from copland" : `handoff from ${c.run ? `run ${c.run}` : c.authorHandle}`;
+  return (
+    <div className="group/comment mb-3">
+      <div className="flex items-baseline gap-2 text-xs">
+        <button onClick={() => setOpen(!open)} className="tap text-muted hover:text-accent text-left" aria-expanded={open}>
+          {open ? "▾" : "▸"} {label}
+        </button>
+        <span className="text-faint">{when(c.createdAt)}</span>
+        <span className="flex-1" />
+        {canDelete && (
+          <button onClick={onDelete} className="tap text-faint hover:text-red pointer-fine:opacity-0 pointer-fine:group-hover/comment:opacity-100">
+            delete
+          </button>
+        )}
+      </div>
+      {open && (
+        <div className="mt-1 pl-3 border-l border-divider">
+          <CommentText comment={c} />
+          <CommentImages images={c.attachments} />
+        </div>
       )}
     </div>
   );

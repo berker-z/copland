@@ -44,6 +44,7 @@ import { badRequest, base64url, fromBase64url, json, nowIso, readJson } from "..
 import type { Changes } from "../live";
 import { releaseReadMessagesStatement } from "../repo/runs";
 import { avatarUrl } from "../repo/users";
+import { COPLAND_AUTHOR } from "./comments";
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 200;
@@ -106,6 +107,7 @@ interface Row {
   actor_avatar: string | null;
   via: string | null;
   comment: string | null;
+  comment_kind: "drift" | null;
   message_id: string | null;
   message: string | null;
   trusted: number | null;
@@ -133,7 +135,7 @@ export async function readInbox(env: Env, viewer: Viewer, query: InboxQuery = {}
   const [rows, count] = await Promise.all([
     env.DB.prepare(
       `SELECT i.id, i.kind, i.task_id, t.number, t.title, t.completed_at, b.id AS board_id, b.key AS board_key, b.name AS board_name,
-              i.actor_id, u.handle AS actor_handle, u.avatar_key AS actor_avatar, i.via, c.text AS comment,
+              i.actor_id, u.handle AS actor_handle, u.avatar_key AS actor_avatar, i.via, c.text AS comment, c.kind AS comment_kind,
               m.id AS message_id, m.text AS message, (u.owner_id = i.user_id OR me.owner_id = u.id) AS trusted,
               mc.user_id AS claim_user, mr.id AS claim_run,
               mc.claimed_until AS claim_until, mr.kind AS claim_kind, mr.client AS claim_client,
@@ -177,7 +179,11 @@ export async function readInbox(env: Env, viewer: Viewer, query: InboxQuery = {}
             completedAt: r.completed_at,
           }
         : null,
-    actor: { id: r.actor_id, handle: r.actor_handle, avatar: avatarUrl(r.actor_avatar) },
+    /* A drift notice is Copland's, whoever connected the repo (COPL-275). */
+    actor:
+      r.comment_kind === "drift"
+        ? { id: r.actor_id, handle: COPLAND_AUTHOR, avatar: null }
+        : { id: r.actor_id, handle: r.actor_handle, avatar: avatarUrl(r.actor_avatar) },
     via: r.via,
     comment: r.comment,
     message: r.message_id

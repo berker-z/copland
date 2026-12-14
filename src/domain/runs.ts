@@ -157,6 +157,16 @@ export function spentLine(s: Spent): string {
  */
 export const HANDOFF_MARKER = "## Handoff";
 
+/**
+ * Whether a comment is a handoff: its first line, trimmed, is the marker,
+ * the same rule the daemon's chain.rs reads it by. A handoff is for the next
+ * run, not for people: it puts nothing in anyone's inbox, and the thread
+ * shows it folded (COPL-275).
+ */
+export function isHandoff(text: string): boolean {
+  return text.split("\n", 1)[0].trim() === HANDOFF_MARKER;
+}
+
 /** "stale" is never stored: it is a running run past its lease. */
 export type RunStatus = "running" | "stale" | RunEnding;
 

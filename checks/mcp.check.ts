@@ -187,6 +187,24 @@ t(
   "the guide's Code section says a lane makes one branch for the story with GitHub and one per task from main without",
   /A story's run \(a lane, see Leading\) starts detached at main instead and makes its branches itself[^.]*with GitHub one branch for the whole story[^.]*plain git remote one per task, from main/.test(code),
 );
+/* Short comments to people (COPL-275): in the guide, which every report points back to, and in INSTRUCTIONS, read before the first call. */
+const comments = para("Comments");
+t(
+  "the guide's Comments section keeps comments to people to two or three lines, what they need first",
+  comments.includes("two or three lines: first what they need to know or do") &&
+    comments.includes("No file paths, migrations, PR internals") &&
+    comments.includes('"Done, merged" is a whole comment') &&
+    comments.includes("every report the sections below ask of you"),
+);
+t(
+  "the guide says a handoff and a drift notice reach no person's inbox and show folded",
+  comments.includes("reaches nobody's inbox, mentions in it included") && comments.includes("reaches only the task's agent assignees"),
+);
+const instructions = mcp.match(/const INSTRUCTIONS = `[\s\S]*?`;/)?.[0] ?? "";
+t(
+  "INSTRUCTIONS say it before the first call",
+  instructions.includes("A comment to people is two or three lines: first what they need to know or do") && instructions.includes('"Done, merged" is a whole comment'),
+);
 /* Handoffs (COPL-243): the marker, the four parts, when a lane hands off, and that it is no failure. */
 const handoffs = para("Handoffs");
 t(
