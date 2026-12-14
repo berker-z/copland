@@ -48,6 +48,12 @@ export interface Me {
   owner?: User;
   /** When the request came with a token (or a run's secret) rather than a session: what it may do. */
   access?: MeAccess;
+  /**
+   * For an agent whose request named its host (HOST_HEADER, as its daemon's
+   * calls do): whether its owner has that box on (COPL-263). Off, the daemon
+   * is held and POST /api/runs refuses its runs.
+   */
+  host?: { hostname: string; on: boolean };
 }
 
 /** GET /api/me's `access`: the credential's reach, never the token itself. */
@@ -556,6 +562,8 @@ export interface AgentHost {
   lastReportedAt: string;
   /** Its daemon has a live socket open from this host right now. */
   live: boolean;
+  /** Its owner turned it on (COPL-263): the one box that runs the agent's work. Off, it is held. */
+  on: boolean;
 }
 
 /** One working session of a principal (routes/runs.ts). */

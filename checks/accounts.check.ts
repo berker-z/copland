@@ -34,6 +34,11 @@ db.exec(`
     ('dev-pat', 'dev', 'personal', 'box', 'write', 'h2'),
     ('ops-pat', 'ops', 'personal', 'box', 'write', 'h3'),
     ('bot-pat', 'bot', 'personal', 'box', 'write', 'h4');
+  -- The boxes their owners turned on (COPL-263): an agent's run comes from one.
+  INSERT INTO agent_hosts (user_id, hostname, version, capabilities, enabled) VALUES
+    ('dev', 'laptop', '1', '{"runtimes":[],"repos":[]}', 1),
+    ('ops', 'desktop', '1', '{"runtimes":[],"repos":[]}', 1),
+    ('bot', 'server', '1', '{"runtimes":[],"repos":[]}', 1);
 `);
 const env = { DB: d1(db) } as unknown as Parameters<typeof postRun>[1];
 
@@ -95,7 +100,7 @@ t("the owner's own token counts on the same account", (await start(samToken, on(
 t("a daemon with a higher cap may start one more", (await start(samToken, on("laptop", 3))).status === 201 && live() === 3);
 t("another person's runs on an account of the same name never count", (await start(bot, on("server"))).status === 201);
 t("a different account of the owner's has slots of its own", (await start(dev, on("laptop", 2, "codex:aa11"))).status === 201);
-t("a start without a cap is never refused, and counts", (await start(dev, { client: "claude", account: ACCOUNT })).status === 201 && live() === 4);
+t("a start without a cap is never refused, and counts", (await start(dev, { client: "claude", host: "laptop", account: ACCOUNT })).status === 201 && live() === 4);
 
 /* Live means running and within the lease. */
 db.exec(`UPDATE runs SET status = 'completed' WHERE account = '${ACCOUNT}' AND user_id IN ('dev', 'ops', 'sam')`);

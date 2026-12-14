@@ -163,8 +163,13 @@ export function runStatus(stored: "running" | RunEnding, lastSeenAt: string, kin
   return stored === "running" && Date.parse(lastSeenAt) + leaseFor(kind) < now ? "stale" : stored;
 }
 
-/** Why POST /api/runs refused to start a run, as its 409's `code` says (COPL-234). */
-export const RUN_START_REFUSALS = ["account_full"] as const;
+/**
+ * Why POST /api/runs refused to start a run, as its 409's `code` says:
+ * account_full, its account is at its cap (COPL-234); host_off, an agent's
+ * run from a box its owner hasn't turned on, or from a launcher that named
+ * no box (COPL-263).
+ */
+export const RUN_START_REFUSALS = ["account_full", "host_off"] as const;
 export type RunStartRefusal = (typeof RUN_START_REFUSALS)[number];
 
 /**
