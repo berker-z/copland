@@ -685,6 +685,13 @@ docs/DESIGN.md under Touch.
   change, with a comment. COPL-228/229 sat in doing for seven weeks after
   being planned and released. The guide now says to move planned or
   released work back to todo. Pinned by `checks/stranded.check.ts`
+- Stacked claims (COPL-238, `postClaim` in `src/worker/routes/runs.ts`):
+  the supervised run holding a story may claim a task of it whose open
+  dependencies are all siblings with work pushed (`task_code` open or
+  draft, PR or branch). Anyone else, and any dependency outside the story,
+  waits for merged as before. Pinned in `checks/lanes.check.ts`. Drift for
+  stacked PRs, the daemon's stacking and the guide's stack instructions are
+  COPL-239, 240 and 242
 - Messages in the browser (COPL-108, for COPL-44): one line to message an
   agent on its settings page (saying it waits for the next run while one is
   going), a nudge in the task modal's header for your own agents on the

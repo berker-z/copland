@@ -395,11 +395,25 @@ export async function postClaim(env: Env, viewer: Viewer, id: string, changes: C
   /* Work that builds on other work starts once that work is done (or dropped): for a coding task, merged. */
   const { results: waiting } = await db
     .prepare(
-      `SELECT t.number FROM task_dependencies d JOIN tasks t ON t.id = d.depends_on_id
+      `SELECT t.number, t.parent_id,
+              EXISTS (SELECT 1 FROM task_code k WHERE k.task_id = t.id AND k.state IN ('open', 'draft')) AS pushed
+         FROM task_dependencies d JOIN tasks t ON t.id = d.depends_on_id
         WHERE d.task_id = ?1 AND t.deleted_at IS NULL AND t.completed_at IS NULL ORDER BY t.number`,
     )
     .bind(task.id)
-    .all<{ number: number }>();
+    .all<{ number: number; parent_id: string | null; pushed: number }>();
+  /* Except in a stack (COPL-238): the supervised run holding the story may build its next task on
+     siblings whose work is pushed (an open PR or a branch) but not merged yet. */
+  if (waiting.length && kind === "supervised" && runId && task.parentId && waiting.every((w) => w.parent_id === task.parentId && w.pushed)) {
+    const holds = await db
+      .prepare(
+        `SELECT 1 FROM tasks p JOIN task_claims c ON c.task_id = p.id JOIN runs r ON r.id = c.run_id
+          WHERE p.id = ?1 AND p.level = 'story' AND p.deleted_at IS NULL AND p.completed_at IS NULL AND c.run_id = ?2 AND ${LIVE_CLAIM}`,
+      )
+      .bind(task.parentId, runId)
+      .first();
+    if (holds) waiting.length = 0;
+  }
   if (waiting.length) {
     const keys = waiting.map((w) => `${board.key}-${w.number}`).join(", ");
     throw refused(`${task.key} waits on ${keys}, which ${waiting.length === 1 ? "isn't" : "aren't"} done yet; claim it once ${waiting.length === 1 ? "it is" : "they are"}`, "waiting");
