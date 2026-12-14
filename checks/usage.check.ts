@@ -22,7 +22,13 @@ const t = (name: string, pass: boolean) => cases.push([name, pass]);
 
 /* The payload's rules, without a database. */
 const full = { inputTokens: 1200, outputTokens: 300, cacheReadTokens: 50_000, cacheWriteTokens: 4000, costUsd: 0.42, turns: 7, durationMs: 90_000 };
-t("a full usage is taken, resumed false unless said", JSON.stringify(runUsage(full)) === JSON.stringify({ ...full, resumed: false }));
+t(
+  "a full usage is taken, resumed and fromHandoff false unless said",
+  JSON.stringify(runUsage(full)) === JSON.stringify({ ...full, resumed: false, fromHandoff: false }),
+);
+t("fromHandoff is taken when said", runUsage({ ...full, fromHandoff: true })?.fromHandoff === true);
+t("a fromHandoff that isn't a boolean is refused", runUsage({ ...full, fromHandoff: "yes" }) === undefined);
+t("a run's line says it started from a handoff", usageLine({ ...full, resumed: false, fromHandoff: true }).endsWith("· from a handoff"));
 t("cost, turns and duration may be left out", runUsage({ inputTokens: 1, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0 })?.costUsd === null);
 t("no usage is null", runUsage(undefined) === null && runUsage(null) === null);
 t("a missing token count is refused", runUsage({ inputTokens: 1, outputTokens: 2, cacheReadTokens: 0 }) === undefined);
@@ -32,7 +38,7 @@ t("an unknown field is refused, never dropped", runUsage({ ...full, model: "x" }
 t("a list is refused", runUsage([1, 2]) === undefined);
 t("counts read short", tokenCount(312) === "312" && tokenCount(48_200) === "48k" && tokenCount(1_250_000) === "1.3M" && tokenCount(999_999) === "1M");
 t("costs read plainly", dollars(0.004) === "<$0.01" && dollars(0.842) === "$0.84" && dollars(12.4) === "$12" && dollars(0) === "$0.00");
-t("a run's line has its cost, tokens and turns", usageLine({ ...full, resumed: true }) === "$0.42 · 56k tokens · 7 turns · resumed");
+t("a run's line has its cost, tokens and turns", usageLine({ ...full, resumed: true, fromHandoff: false }) === "$0.42 · 56k tokens · 7 turns · resumed");
 
 const db = sqlite();
 db.exec(`
@@ -52,7 +58,8 @@ db.exec(`
   INSERT INTO runs (id, user_id, token_id, token_hash, client, kind) VALUES
     ('r1', 'sam', 'tk', 'rh1', 'claude-code', 'supervised'), ('r2', 'sam', 'tk', 'rh2', 'claude-code', 'supervised'),
     ('r3', 'sam', 'tk', 'rh3', 'claude-code', 'supervised'), ('r4', 'sam', 'tk', 'rh4', 'claude-code', 'supervised'),
-    ('r5', 'sam', 'tk', 'rh5', 'claude-code', 'supervised'), ('ra', 'ada', 'tk-ada', 'rha', 'claude-code', 'supervised');
+    ('r5', 'sam', 'tk', 'rh5', 'claude-code', 'supervised'), ('ra', 'ada', 'tk-ada', 'rha', 'claude-code', 'supervised'),
+    ('h1', 'sam', 'tk', 'hh1', 'claude-code', 'supervised'), ('h2', 'sam', 'tk', 'hh2', 'claude-code', 'supervised');
 `);
 const LIVE = { idFromName: (n: string) => n, get: () => ({ broadcast: async () => {} }) };
 const env = { DB: d1(db), LIVE } as unknown as Parameters<typeof postRunFinish>[1];
@@ -131,6 +138,27 @@ t("and still counts its children", progress.e?.children === 2 && progress.e.tota
 t("a leaf has no progress", progress.t3 === undefined);
 const board = await boardTasks(env.DB, "b1");
 t("the board's read carries both", board.tasks.find((x) => x.id === "e")?.spent?.runs === 1 && board.progress.e?.spent?.runs === 4);
+
+/* Handoffs (COPL-241): a run that ends by handing off, and the next that starts from its note. */
+t("a handoff with anything but completed is refused", (await finish("h1", { status: "failed", handoff: true })).status === 400);
+t("a handoff that isn't a boolean is refused", (await finish("h1", { status: "completed", handoff: "yes" })).status === 400);
+t("and the run is still running", (db.prepare(`SELECT status FROM runs WHERE id = 'h1'`).get() as { status: string }).status === "running");
+await claim("h1", "t3");
+const handed = await finish("h1", { status: "completed", handoff: true });
+t("a run that hands off finishes completed, and says so", handed.status === 200 && handed.run?.status === "completed" && handed.run.handedOff === true);
+t("its task stays in its active stage, put back nowhere", (db.prepare(`SELECT stage_id FROM tasks WHERE id = 't3'`).get() as { stage_id: string }).stage_id === "doing");
+t("its claim goes, as any finish's", (db.prepare(`SELECT count(*) AS n FROM task_claims WHERE run_id = 'h1'`).get() as { n: number }).n === 0);
+const later = await finish("h1", { status: "completed", usage: usage(100) });
+t("a later finish doesn't undo it", later.run?.handedOff === true && later.run.usage?.fromHandoff === false);
+t("a plain finish is no handoff", done.run?.handedOff === false);
+await claim("h2", "t3");
+await finish("h2", { status: "completed", usage: usage(200, { fromHandoff: true }) });
+const fresh = await findTask(env.DB, "t3");
+t("a task counts the runs that started from a handoff", fresh?.spent?.runs === 2 && fresh.spent.fromHandoff === 1 && fresh.spent.resumed === 0);
+db.exec(`UPDATE tasks SET parent_id = 's' WHERE id = 't3'`);
+t("and so does its parent, through the rollup", (await progressFor(env.DB, ["s"])).s?.spent?.fromHandoff === 1);
+db.exec(`UPDATE tasks SET parent_id = NULL WHERE id = 't3'`);
+t("which lets go of it again when it leaves", (await progressFor(env.DB, ["s"])).s?.spent?.fromHandoff === 0);
 
 /* A deleted task's runs don't count under its parent. */
 db.exec(`UPDATE tasks SET deleted_at = '2026-10-26T00:00:00.000Z' WHERE id = 't2'`);

@@ -702,6 +702,10 @@ docs/DESIGN.md under Touch.
   branch below and merges bottom-up; a stacked task reports its files from
   the branch below; the task it is on is the claim whose branch is checked
   out; a review_first PR on it ends the lane like a worker's
+- Handoffs recorded (COPL-241, migration 0044): `finish { handoff: true }`
+  (completed only) is kept as `Run.handedOff`, and `usage.fromHandoff` is
+  summed into spent beside `resumed`. The daemon's structs carry both;
+  nothing sets them yet (COPL-243 to 245)
 - Messages in the browser (COPL-108, for COPL-44): one line to message an
   agent on its settings page (saying it waits for the next run while one is
   going), a nudge in the task modal's header for your own agents on the

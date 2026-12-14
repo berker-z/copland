@@ -130,11 +130,17 @@ export function endRunsStatements(db: D1Database, userId: string): D1PreparedSta
 }
 
 /** Ending one run, with why when it was said: its claims go with it. Guarded on running, so a second finish changes nothing (its reason included). */
-export function finishRunStatements(db: D1Database, runId: string, status: RunEnding, reason: string | null): D1PreparedStatement[] {
+export function finishRunStatements(
+  db: D1Database,
+  runId: string,
+  status: RunEnding,
+  reason: string | null,
+  handedOff = false,
+): D1PreparedStatement[] {
   return [
     db
-      .prepare(`UPDATE runs SET status = ?2, ended_at = ?3, reason = ?4 WHERE id = ?1 AND status = 'running'`)
-      .bind(runId, status, new Date().toISOString(), reason),
+      .prepare(`UPDATE runs SET status = ?2, ended_at = ?3, reason = ?4, handed_off = ?5 WHERE id = ?1 AND status = 'running'`)
+      .bind(runId, status, new Date().toISOString(), reason, handedOff ? 1 : 0),
     db.prepare(`DELETE FROM task_claims WHERE run_id = ?1`).bind(runId),
     db.prepare(`DELETE FROM message_claims WHERE run_id = ?1`).bind(runId),
   ];
@@ -149,10 +155,21 @@ export function recordUsageStatement(db: D1Database, runId: string, u: RunUsage)
   return db
     .prepare(
       `UPDATE runs SET input_tokens = ?2, output_tokens = ?3, cache_read_tokens = ?4, cache_write_tokens = ?5,
-                       cost_usd = ?6, turns = ?7, duration_ms = ?8, resumed = ?9
+                       cost_usd = ?6, turns = ?7, duration_ms = ?8, resumed = ?9, from_handoff = ?10
         WHERE id = ?1 AND input_tokens IS NULL`,
     )
-    .bind(runId, u.inputTokens, u.outputTokens, u.cacheReadTokens, u.cacheWriteTokens, u.costUsd, u.turns, u.durationMs, u.resumed ? 1 : 0);
+    .bind(
+      runId,
+      u.inputTokens,
+      u.outputTokens,
+      u.cacheReadTokens,
+      u.cacheWriteTokens,
+      u.costUsd,
+      u.turns,
+      u.durationMs,
+      u.resumed ? 1 : 0,
+      u.fromHandoff ? 1 : 0,
+    );
 }
 
 /**
@@ -233,11 +250,14 @@ interface RunRow {
   turns: number | null;
   duration_ms: number | null;
   resumed: number | null;
+  from_handoff: number | null;
+  handed_off: number;
 }
 
 const RUN_SELECT = `
   SELECT r.id, r.user_id, r.client, r.kind, r.status, r.started_at, r.last_seen_at, r.ended_at, r.reason, r.host, r.account,
          r.input_tokens, r.output_tokens, r.cache_read_tokens, r.cache_write_tokens, r.cost_usd, r.turns, r.duration_ms, r.resumed,
+         r.from_handoff, r.handed_off,
          (SELECT b.key || '-' || t.number FROM tasks t JOIN boards b ON b.id = t.board_id WHERE t.id = r.task_id) AS task,
          (SELECT group_concat(b.key || '-' || t.number)
             FROM task_claims c JOIN tasks t ON t.id = c.task_id JOIN boards b ON b.id = t.board_id
@@ -271,7 +291,9 @@ function toRun(row: RunRow): Run {
             turns: row.turns,
             durationMs: row.duration_ms,
             resumed: row.resumed === 1,
+            fromHandoff: row.from_handoff === 1,
           },
+    handedOff: row.handed_off === 1,
   };
 }
 

@@ -78,7 +78,7 @@ export const USAGE_MAX = 1e12;
  * A finish's `usage` (COPL-71) as it is stored, null when there is none, or
  * undefined when it can't be one. Token counts are whole numbers from 0 to
  * USAGE_MAX, all four required; costUsd, turns and durationMs are optional
- * and null when left out; resumed is false unless said.
+ * and null when left out; resumed and fromHandoff are false unless said.
  */
 export function runUsage(value: unknown): RunUsage | null | undefined {
   if (value === undefined || value === null) return null;
@@ -86,12 +86,12 @@ export function runUsage(value: unknown): RunUsage | null | undefined {
   const v = value as Record<string, unknown>;
   const count = (x: unknown) => typeof x === "number" && Number.isInteger(x) && x >= 0 && x <= USAGE_MAX;
   const optional = (x: unknown, ok: (x: unknown) => boolean) => x === undefined || x === null || ok(x);
-  const known = new Set(["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "costUsd", "turns", "durationMs", "resumed"]);
+  const known = new Set(["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "costUsd", "turns", "durationMs", "resumed", "fromHandoff"]);
   if (Object.keys(v).some((k) => !known.has(k))) return undefined;
   if (![v.inputTokens, v.outputTokens, v.cacheReadTokens, v.cacheWriteTokens].every(count)) return undefined;
   const dollars = (x: unknown) => typeof x === "number" && Number.isFinite(x) && x >= 0 && x <= 1e6;
   if (!optional(v.costUsd, dollars) || !optional(v.turns, count) || !optional(v.durationMs, count)) return undefined;
-  if (!optional(v.resumed, (x) => typeof x === "boolean")) return undefined;
+  if (!optional(v.resumed, (x) => typeof x === "boolean") || !optional(v.fromHandoff, (x) => typeof x === "boolean")) return undefined;
   return {
     inputTokens: v.inputTokens as number,
     outputTokens: v.outputTokens as number,
@@ -101,6 +101,7 @@ export function runUsage(value: unknown): RunUsage | null | undefined {
     turns: (v.turns as number | null | undefined) ?? null,
     durationMs: (v.durationMs as number | null | undefined) ?? null,
     resumed: v.resumed === true,
+    fromHandoff: v.fromHandoff === true,
   };
 }
 
@@ -131,12 +132,13 @@ export function usageLine(u: RunUsage): string {
   const parts = [u.costUsd === null ? null : dollars(u.costUsd), `${tokenCount(tokensOf(u))} tokens`];
   if (u.turns !== null) parts.push(`${u.turns} turn${u.turns === 1 ? "" : "s"}`);
   if (u.resumed) parts.push("resumed");
+  if (u.fromHandoff) parts.push("from a handoff");
   return parts.filter(Boolean).join(" · ");
 }
 
 /** "$3.20 · 4.8M tokens · 3 runs": what a task's runs cost, in a line (the task modal). */
 export function spentLine(s: Spent): string {
-  const runs = `${s.runs} run${s.runs === 1 ? "" : "s"}${s.resumed ? `, ${s.resumed} resumed` : ""}`;
+  const runs = `${s.runs} run${s.runs === 1 ? "" : "s"}${s.resumed ? `, ${s.resumed} resumed` : ""}${s.fromHandoff ? `, ${s.fromHandoff} from handoffs` : ""}`;
   return [dollars(s.costUsd), `${tokenCount(tokensOf(s))} tokens`, runs].join(" · ");
 }
 

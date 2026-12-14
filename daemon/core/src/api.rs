@@ -296,6 +296,10 @@ pub struct Run {
     /// The machine its launcher started it on (COPL-135); missing from a server older than that.
     #[serde(default)]
     pub host: Option<String>,
+    /// It finished by handing off (COPL-241): its session ended on purpose so a fresh one carries
+    /// on with the same work. False from a server older than that.
+    #[serde(default)]
+    pub handed_off: bool,
 }
 
 /// The header the live socket's upgrade names its host with (`HOST_HEADER` in `src/domain/hosts.ts`).
@@ -1201,6 +1205,7 @@ mod tests {
             turns: None,
             duration_ms: Some(60_000),
             resumed: false,
+            from_handoff: false,
         };
         assert_eq!(
             finish_body(Ending::Completed, Some("exit 0 after 1m 0s"), Some(&usage)),
@@ -1208,6 +1213,18 @@ mod tests {
                     "usage": { "inputTokens": 1, "outputTokens": 2, "cacheReadTokens": 3, "cacheWriteTokens": 4,
                                "costUsd": 0.5, "durationMs": 60_000, "resumed": false } })
         );
+        /* COPL-241: started from a handoff, it says so; otherwise the field stays out, for older servers. */
+        let handed = Usage {
+            from_handoff: true,
+            ..usage
+        };
+        let body = finish_body(Ending::Completed, None, Some(&handed));
+        assert_eq!(body["usage"]["fromHandoff"], json!(true));
+        /* A run that handed off says so; a server from before handoffs says nothing, read as false. */
+        let run: Run = serde_json::from_value(json!({ "id": "r", "short": "0001", "status": "completed", "claims": [], "handedOff": true })).unwrap();
+        assert!(run.handed_off);
+        let old: Run = serde_json::from_value(json!({ "id": "r", "short": "0001", "status": "completed", "claims": [] })).unwrap();
+        assert!(!old.handed_off);
     }
 
     #[test]

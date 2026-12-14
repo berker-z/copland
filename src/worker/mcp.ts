@@ -590,6 +590,7 @@ function spentSummary(s: Spent) {
   return {
     runs: s.runs,
     ...(s.resumed ? { resumed: s.resumed } : {}),
+    ...(s.fromHandoff ? { from_handoff: s.fromHandoff } : {}),
     cost_usd: Math.round(s.costUsd * 100) / 100,
     tokens: { input: s.inputTokens, output: s.outputTokens, cache_read: s.cacheReadTokens, cache_write: s.cacheWriteTokens },
     turns: s.turns,
@@ -1024,7 +1025,7 @@ const TOOLS: Tool[] = [
     name: "list_tasks",
     title: "List tasks",
     description:
-      "Find tasks. Defaults to open tasks on every board you are on, soonest due first (undated last), 50 at most. Returns { total, tasks: [summary] } where a summary has key, title, board, stage, category (the stage's: backlog|todo|active|blocked|done|cancelled), status (open|done|cancelled), priority, start, due, overdue, assignees, labels, level (always), planning fields (parent, depends_on, children: a count) when set, progress { done, total, spent? } on a task with children (its leaf tasks at any depth, not the stories or milestones between them: total leaves out cancelled ones, done counts those in a done stage, so all cancelled is 0/0; spent is what the runs on it and on everything under it cost), spent { runs, resumed?, cost_usd, tokens { input, output, cache_read, cache_write }, turns, minutes } when runs on the task itself reported what they cost (each run counts toward the first task it claimed), claimed_by, run and run_kind (supervised or interactive) when a run is on it right now (claim_task), code (branches and PRs naming it, on a board with a GitHub repo connected: pr and title or branch, repo, state open|draft|merged|closed, ci success|failure|pending when reported, drift clean|behind|recheck|revalidated on an open PR (see the drift tool), url) when there is any, overlap [{ key, files }] on an open task when other open tasks on its board have changed some of the same files (files: how many; the overlap tool says which), review_first when a person merges its PR rather than the agent, comment count and url (the task's own link: its board with the task open). Filters combine. parent lists a task's direct children; under lists everything below it at any depth (its children, their children and so on, not the task itself), which is how to see what is left of an epic. Both refuse a key that is on none of your boards. status still applies, so pass status: \"all\" to include closed work under a task.",
+      "Find tasks. Defaults to open tasks on every board you are on, soonest due first (undated last), 50 at most. Returns { total, tasks: [summary] } where a summary has key, title, board, stage, category (the stage's: backlog|todo|active|blocked|done|cancelled), status (open|done|cancelled), priority, start, due, overdue, assignees, labels, level (always), planning fields (parent, depends_on, children: a count) when set, progress { done, total, spent? } on a task with children (its leaf tasks at any depth, not the stories or milestones between them: total leaves out cancelled ones, done counts those in a done stage, so all cancelled is 0/0; spent is what the runs on it and on everything under it cost), spent { runs, resumed?, from_handoff?, cost_usd, tokens { input, output, cache_read, cache_write }, turns, minutes } when runs on the task itself reported what they cost (each run counts toward the first task it claimed), claimed_by, run and run_kind (supervised or interactive) when a run is on it right now (claim_task), code (branches and PRs naming it, on a board with a GitHub repo connected: pr and title or branch, repo, state open|draft|merged|closed, ci success|failure|pending when reported, drift clean|behind|recheck|revalidated on an open PR (see the drift tool), url) when there is any, overlap [{ key, files }] on an open task when other open tasks on its board have changed some of the same files (files: how many; the overlap tool says which), review_first when a person merges its PR rather than the agent, comment count and url (the task's own link: its board with the task open). Filters combine. parent lists a task's direct children; under lists everything below it at any depth (its children, their children and so on, not the task itself), which is how to see what is left of an epic. Both refuse a key that is on none of your boards. status still applies, so pass status: \"all\" to include closed work under a task.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1407,12 +1408,17 @@ const TOOLS: Tool[] = [
   {
     name: "finish_run",
     title: "Finish this run",
-    description: `End the run this connection belongs to, as ${RUN_ENDINGS.join(", ")}: completed when the work it set out to do is done or handed off (moving a task to blocked to wait for an answer and finishing is completed), failed when it could not do it, cancelled when it stopped for another reason. Its claims, on tasks and on messages, are released; a message it held and did not mark read is unclaimed again, for the next run. For a supervised run, how it ended moves the tasks it held that are still in an active stage: failed puts them back in todo for the next run (blocked, with a word to the owner, after three dead runs in a row), cancelled parks them in backlog, and completed leaves them where they are, so move a task where it belongs (done, blocked) before finishing completed. For a supervised run (something launched you through it) make it your last call: after it, this connection's credential stops working, and whatever started the run may also finish it for you. For an interactive run (a chat session's, made by claim_task) the connection keeps working and the next claim_task starts a new run. reason says how it ended in one short line (at most ${RUN_REASON_MAX} characters, like "tests won't run: node is missing"); it shows on the run in settings and in the history of a task it puts back. Never paste output or logs into it. Refused when this connection has no run. Returns { finished: { id, status, since, ended, reason } }.`,
+    description: `End the run this connection belongs to, as ${RUN_ENDINGS.join(", ")}: completed when the work it set out to do is done or handed off (moving a task to blocked to wait for an answer and finishing is completed), failed when it could not do it, cancelled when it stopped for another reason. Its claims, on tasks and on messages, are released; a message it held and did not mark read is unclaimed again, for the next run. For a supervised run, how it ended moves the tasks it held that are still in an active stage: failed puts them back in todo for the next run (blocked, with a word to the owner, after three dead runs in a row), cancelled parks them in backlog, and completed leaves them where they are, so move a task where it belongs (done, blocked) before finishing completed. For a supervised run (something launched you through it) make it your last call: after it, this connection's credential stops working, and whatever started the run may also finish it for you. For an interactive run (a chat session's, made by claim_task) the connection keeps working and the next claim_task starts a new run. reason says how it ended in one short line (at most ${RUN_REASON_MAX} characters, like "tests won't run: node is missing"); it shows on the run in settings and in the history of a task it puts back. Never paste output or logs into it. handoff (with completed only, refused with any other status) says you are handing off (COPL-241): ending this session on purpose, with the work not done, so the daemon starts a fresh session on the same story in the same worktree, which begins from the handoff comment you wrote on the story first (the guide says how). It is not a failure and costs no strike; the tasks stay where they are. Refused when this connection has no run. Returns { finished: { id, status, since, ended, reason, handed_off? } }.`,
     inputSchema: {
       type: "object",
       properties: {
         status: { type: "string", enum: [...RUN_ENDINGS], description: "How it ended" },
         reason: { type: "string", description: `Why, in one short line of at most ${RUN_REASON_MAX} characters (optional)` },
+        handoff: {
+          type: "boolean",
+          description:
+            "With completed only: you are handing off, ending this session on purpose so the daemon starts a fresh one on the same work. Write the handoff comment on the story first (see the guide).",
+        },
       },
       required: ["status"],
       additionalProperties: false,
@@ -1423,8 +1429,18 @@ const TOOLS: Tool[] = [
       if (!runId) throw new Error("This connection has no run (claim_task makes one), so there is nothing to finish.");
       const body: Record<string, unknown> = { status: fold(String(args.status)) };
       if (args.reason !== undefined) body.reason = args.reason;
+      if (args.handoff !== undefined) body.handoff = args.handoff;
       const run = await ctx.call<Run>("POST", `/api/runs/${runId}/finish`, body);
-      return { finished: { id: run.short, status: run.status, since: run.startedAt, ended: run.endedAt, reason: run.reason } };
+      return {
+        finished: {
+          id: run.short,
+          status: run.status,
+          since: run.startedAt,
+          ended: run.endedAt,
+          reason: run.reason,
+          ...(run.handedOff ? { handed_off: true } : {}),
+        },
+      };
     },
   },
   {

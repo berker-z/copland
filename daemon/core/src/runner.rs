@@ -2030,6 +2030,7 @@ mod tests {
             status: "running".into(),
             claims: claims.iter().map(|c| c.to_string()).collect(),
             host: None,
+            handed_off: false,
         };
         assert_eq!(lane_task(&run(&["COPL-227"]), "COPL-227", None), None);
         assert_eq!(lane_task(&run(&["copl-227", "COPL-240"]), "COPL-227", None), Some("COPL-240"));

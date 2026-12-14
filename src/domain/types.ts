@@ -584,6 +584,12 @@ export interface Run {
   task: string | null;
   /** What it cost, as its launcher reported with its finish (COPL-71), or null when nobody did. */
   usage: RunUsage | null;
+  /**
+   * It ended by handing off (COPL-241): finished completed with handoff, its
+   * session ended on purpose so a fresh one carries on with the same work,
+   * from the handoff it wrote on its story. No failure, no strike.
+   */
+  handedOff: boolean;
 }
 
 /** What one run cost, read from its runtime by its launcher (POST /api/runs/:id/finish, COPL-71). */
@@ -602,6 +608,8 @@ export interface RunUsage {
   durationMs: number | null;
   /** It resumed an earlier session instead of starting fresh (COPL-188). */
   resumed: boolean;
+  /** It started fresh from a handoff another session wrote (COPL-241), rather than cold. */
+  fromHandoff: boolean;
 }
 
 /**
@@ -614,6 +622,8 @@ export interface Spent {
   runs: number;
   /** How many of them resumed a session. */
   resumed: number;
+  /** How many of them started from a handoff (COPL-241). */
+  fromHandoff: number;
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;

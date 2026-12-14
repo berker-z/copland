@@ -80,7 +80,7 @@ function rowToTask(row: TaskRow): Task {
 const TASK_SELECT = `SELECT t.*, b.key AS board_key FROM tasks t JOIN boards b ON b.id = t.board_id`;
 
 /** What a group of runs cost (COPL-71), summed over `r`, the runs that reported usage: Spent's columns. */
-const SPENT_SUMS = `count(*) AS runs, sum(r.resumed) AS resumed, sum(r.input_tokens) AS input_tokens,
+const SPENT_SUMS = `count(*) AS runs, sum(r.resumed) AS resumed, sum(r.from_handoff) AS from_handoff, sum(r.input_tokens) AS input_tokens,
   sum(r.output_tokens) AS output_tokens, sum(r.cache_read_tokens) AS cache_read_tokens,
   sum(r.cache_write_tokens) AS cache_write_tokens, total(r.cost_usd) AS cost_usd, total(r.turns) AS turns,
   total(r.duration_ms) AS duration_ms`;
@@ -88,6 +88,7 @@ const SPENT_SUMS = `count(*) AS runs, sum(r.resumed) AS resumed, sum(r.input_tok
 interface SpentRow {
   runs: number | null;
   resumed: number | null;
+  from_handoff: number | null;
   input_tokens: number | null;
   output_tokens: number | null;
   cache_read_tokens: number | null;
@@ -102,6 +103,7 @@ const toSpent = (r: SpentRow): Spent | undefined =>
     ? {
         runs: r.runs,
         resumed: r.resumed ?? 0,
+        fromHandoff: r.from_handoff ?? 0,
         inputTokens: r.input_tokens ?? 0,
         outputTokens: r.output_tokens ?? 0,
         cacheReadTokens: r.cache_read_tokens ?? 0,
@@ -224,7 +226,7 @@ export async function progressFor(db: D1Database, ids: string[]): Promise<Record
   const one = ids.length === 1;
   const { results } = await db
     .prepare(
-      `SELECT task_id, children, done, total, runs, resumed, input_tokens, output_tokens, cache_read_tokens,
+      `SELECT task_id, children, done, total, runs, resumed, from_handoff, input_tokens, output_tokens, cache_read_tokens,
               cache_write_tokens, cost_usd, turns, duration_ms
          FROM task_rollup INDEXED BY task_rollup_parents WHERE task_id ${one ? "= ?1" : IN_IDS} AND children > 0`,
     )

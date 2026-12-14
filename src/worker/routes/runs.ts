@@ -281,6 +281,11 @@ export async function getRun(env: Env, viewer: Viewer, id: string): Promise<Resp
  * `usage` is what the run cost, read from its runtime (COPL-71, runUsage in
  * domain/runs.ts): kept from the first finish that sends it, even one that
  * comes after the run is over (its runtime called finish_run first).
+ * `handoff: true` (COPL-241, only with completed) says the run ended its
+ * session on purpose, after writing a handoff on its story, so that a fresh
+ * one carries on: kept on the run as handedOff when this finish is the one
+ * that ends it. Otherwise it finishes like any completed run: claims go,
+ * tasks stay where they are, and nothing is put back or counted a strike.
  */
 export async function postRunFinish(request: Request, env: Env, viewer: Viewer, id: string, changes: Changes) {
   const db = env.DB;
@@ -289,12 +294,15 @@ export async function postRunFinish(request: Request, env: Env, viewer: Viewer, 
     throw badRequest(`\`status\` must be one of ${RUN_ENDINGS.join(", ")}`);
   }
   if (body.interrupted !== undefined && typeof body.interrupted !== "boolean") throw badRequest("`interrupted` must be a boolean");
+  if (body.handoff !== undefined && typeof body.handoff !== "boolean") throw badRequest("`handoff` must be a boolean");
+  /* A handoff is a run that ended well on purpose, so a fresh session carries on (COPL-241): only ever completed. */
+  if (body.handoff === true && body.status !== "completed") throw badRequest("`handoff` goes only with `status: completed`: a handoff is a run ending well");
   const reason = runReason(body.reason);
   if (reason === undefined) throw badRequest(`\`reason\` must be a string of at most ${RUN_REASON_MAX} characters`);
   const usage = runUsage(body.usage);
   if (usage === undefined) {
     throw badRequest(
-      "`usage` must be { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd?, turns?, durationMs?, resumed? }: whole numbers of at least 0, a cost in dollars, resumed a boolean",
+      "`usage` must be { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd?, turns?, durationMs?, resumed?, fromHandoff? }: whole numbers of at least 0, a cost in dollars, resumed and fromHandoff booleans",
     );
   }
   const started = await ownRun(db, viewer, id);
@@ -308,7 +316,7 @@ export async function postRunFinish(request: Request, env: Env, viewer: Viewer, 
     .all<{ board_id: string; id: string }>();
   const boards = [...new Set(claimed.map((c) => c.board_id))];
   const [ended, , , corrected, ...versions] = await db.batch([
-    ...finishRunStatements(db, id, body.status as RunEnding, reason),
+    ...finishRunStatements(db, id, body.status as RunEnding, reason, body.handoff === true),
     correctSweptStatement(db, id, body.status as RunEnding, reason),
     ...boards.map((b) => bumpStatement(db, b)),
   ]);
