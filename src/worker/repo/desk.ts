@@ -4,7 +4,8 @@
    ----------------------------------------------------------------------------
    On for every person (COPL-256): made when they first open the app
    (desk.ts deskOn), and an ordinary agent after that: no grants (so none
-   of the owner's notes or calendar unless they tick them on its page), work
+   of the owner's notes unless they tick them on its page; the calendar it
+   always reads, COPL-257, DESK_GRANTS in domain/types.ts), work
    only from its owner, and the role cap on every board (access.ts). It is
    on every board its owner is on, as an editor capped at the owner's own
    role there: joined when the app opens, when the owner makes a board or is

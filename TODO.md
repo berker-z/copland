@@ -109,6 +109,10 @@ removable: its agent and its tables come out with one migration, and the
       an owner's mention or message is a turn for the model, marked read,
       answered on the card. Pinned in `checks/desk.check.ts`; not yet tried
       against the real model
+- [x] Desk reads its owner's calendar (COPL-257): `calendar:read` is
+      always on for it, `list_events` is one of its tools, called when asked
+      about their time. Read only; writing events stays out. Pinned in
+      `checks/desk.check.ts`; not yet tried against the real model
 - [ ] News reads at most 20 of each kind per event; a burst bigger than
       that can skip some, since the cursor moves to the newest read.
 - [ ] Whether the news in the prompt helps the model is untested: asked

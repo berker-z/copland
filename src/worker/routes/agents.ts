@@ -30,7 +30,7 @@
    ========================================================================== */
 
 import { handleProblem, normalizeHandle } from "@/domain/handle";
-import { AGENT_GRANTS, type Agent, type AgentGrant, type BoardRole, type Viewer } from "@/domain/types";
+import { AGENT_GRANTS, effectiveGrants, type Agent, type AgentGrant, type BoardRole, type Viewer } from "@/domain/types";
 import { requireBoard, roleAtLeast } from "../access";
 import type { Env } from "../env";
 import { badRequest, conflict, forbidden, json, notFound, nowIso, readJson } from "../http";
@@ -56,11 +56,12 @@ interface AgentRow extends UserRow {
   description: string;
   work_from: "owner" | "members";
   paused_at: string | null;
+  desk: number;
   agent_created_at: string;
 }
 
 const AGENT_SELECT = `
-  SELECT u.*, a.name, a.description, a.work_from, a.paused_at, a.created_at AS agent_created_at
+  SELECT u.*, a.name, a.description, a.work_from, a.paused_at, a.desk, a.created_at AS agent_created_at
     FROM users u JOIN agents a ON a.user_id = u.id`;
 
 /** One of my live agents, or a 404 for anything else (someone else's, deleted, not an agent). */
@@ -102,7 +103,11 @@ async function listAgents(env: Env, ownerId: string): Promise<Agent[]> {
       description: row.description,
       workFrom: row.work_from,
       pausedAt: row.paused_at,
-      grants: grants.results.filter((g) => g.agent_id === row.id).map((g) => g.name),
+      desk: row.desk === 1,
+      grants: effectiveGrants(
+        grants.results.filter((g) => g.agent_id === row.id).map((g) => g.name),
+        row.desk === 1,
+      ),
       boards: boards.results.filter((b) => b.user_id === row.id).map((b) => ({ boardId: b.board_id, role: b.role })),
       tokens: await listTokens(db, row.id),
       runs: await listRuns(db, row.id),

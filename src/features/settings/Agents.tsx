@@ -15,7 +15,7 @@ import { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { HANDLE_MAX, handleProblem, normalizeHandle } from "@/domain/handle";
 import { tokenBreakdown, usageLine, type RunStatus } from "@/domain/runs";
-import { AGENT_GRANTS, type Agent, type AgentGrant, type AgentHost, type BoardRole, type Me } from "@/domain/types";
+import { AGENT_GRANTS, DESK_GRANTS, type Agent, type AgentGrant, type AgentHost, type BoardRole, type Me } from "@/domain/types";
 import { send } from "@/lib/api";
 import { uploadAvatar } from "@/lib/avatar";
 import { refresh } from "@/lib/live";
@@ -252,11 +252,25 @@ function AccessGroups({ agent }: { agent: Agent }) {
         </div>
       </Group>
       <Group title="your data">
-        <p className="text-xs text-muted mb-2">Of your own things, it can only reach what you tick. Settings and keys never.</p>
+        <p className="text-xs text-muted mb-2">
+          {agent.desk
+            ? "Desk always reads your calendar, so it can answer what's on. The rest it reaches only if you tick it. Settings and keys never."
+            : "Of your own things, it can only reach what you tick. Settings and keys never."}
+        </p>
         <div className="flex flex-col gap-1.5">
-          {AGENT_GRANTS.map((g) => (
-            <Checkbox key={g} checked={agent.grants.includes(g)} onChange={() => toggle(g)} label={GRANT_LABELS[g]} size={15} />
-          ))}
+          {AGENT_GRANTS.map((g) => {
+            const always = agent.desk && DESK_GRANTS.includes(g);
+            return (
+              <Checkbox
+                key={g}
+                checked={always || agent.grants.includes(g)}
+                onChange={() => toggle(g)}
+                disabled={always}
+                label={always ? `${GRANT_LABELS[g]} (always, for Desk)` : GRANT_LABELS[g]}
+                size={15}
+              />
+            );
+          })}
         </div>
       </Group>
       {patch.error && <p className="text-red text-xs mt-2">{patch.error.message}</p>}

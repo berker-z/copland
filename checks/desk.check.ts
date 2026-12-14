@@ -182,6 +182,20 @@ const badArgs = await asDesk("move_task", { task: "NEW-1", column: "doing" });
 t("bad arguments come back as the tool's answer", badArgs.isError && /Unknown argument/.test(badArgs.text));
 t("a tool outside the MCP is refused", (await runTool("nope", {}, { viewer: deskAs, call: caller(deskAs), origin: "" })).isError);
 
+/* --- its owner's calendar (COPL-257): always read, nothing else unticked --- */
+const { personalViewer } = await import("../src/worker/access.ts");
+const { agentContext } = await import("../src/worker/repo/agents.ts");
+const { actionWhat } = await import("../src/domain/desk.ts");
+t("Desk has calendar:read with nothing ticked", deskAs.agent?.grants.join() === "calendar:read");
+t("so the calendar route runs as its owner", personalViewer(deskAs, "calendar:read").user.id === "sam");
+t("its owner's notes stay out of reach", await throws(() => personalViewer(deskAs, "notes:read")));
+t("list_events is one of its tools, and a read", (DESK_TOOLS as readonly string[]).includes("list_events") && !DESK_WRITES.has("list_events"));
+t("another agent gets no calendar it wasn't given", !(await agentContext(real, (await findUserById(real, "zd"))!))?.grants.includes("calendar:read"));
+db.exec(`INSERT INTO agent_grants (agent_id, name) VALUES ('${fresh.id}', 'notes:read'), ('${fresh.id}', 'calendar:read')`);
+t("ticked ones add to it, without doubling", ((await deskViewer(real, fresh))!.agent?.grants ?? []).sort().join() === "calendar:read,notes:read");
+db.exec(`DELETE FROM agent_grants WHERE agent_id = '${fresh.id}'`);
+t("the pane says it read the calendar, and which days", actionWhat("list_events", { from: "2026-12-14", days: 7 }) === "read your calendar 2026-12-14, 7 days" && actionWhat("list_events", {}) === "read your calendar today");
+
 /* --- news (COPL-256) --- */
 const { deskNews } = await import("../src/worker/repo/desk.ts");
 const { deskNewsText, withNews } = await import("../src/domain/desk.ts");
