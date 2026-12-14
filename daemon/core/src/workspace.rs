@@ -67,6 +67,9 @@ pub struct Workspace {
     pub after: Option<String>,
     /// A story's worktree (COPL-236): its lane run makes each task's branch in it itself.
     pub lane: bool,
+    /// What a lane carries on from (COPL-244): the story it depends on and that story's handoff,
+    /// which its prompt quotes. None for any other run.
+    pub handoff: Option<crate::chain::Handoff>,
 }
 
 /// Where a repo's clone and a task's worktree live under the code directory.
@@ -206,6 +209,7 @@ pub async fn realize(code_dir: &Path, remote: &str, repo: &str, key: &str, title
             read_only: false,
             pull_requests: true,
             after: None,
+            handoff: None,
             lane: false,
         });
     }
@@ -253,6 +257,7 @@ pub async fn realize(code_dir: &Path, remote: &str, repo: &str, key: &str, title
             read_only: false,
             pull_requests: true,
             after: None,
+            handoff: None,
             lane: false,
         });
     }
@@ -276,6 +281,7 @@ pub async fn realize(code_dir: &Path, remote: &str, repo: &str, key: &str, title
         read_only: false,
         pull_requests: true,
         after: None,
+        handoff: None,
         lane: false,
     })
 }
@@ -309,6 +315,7 @@ pub async fn lane(code_dir: &Path, remote: &str, repo: &str, key: &str) -> Resul
         read_only: false,
         pull_requests: true,
         after: None,
+        handoff: None,
         lane: true,
     })
 }
@@ -364,7 +371,52 @@ pub async fn continue_from(
         read_only: false,
         pull_requests: true,
         after: Some(from.into()),
+        handoff: None,
         lane: false,
+    }))
+}
+
+/// Hand story `from`'s lane worktree on to story `key`, which depends on it (COPL-244): its lane
+/// carries on where `from`'s left off. None, with nothing touched, when `key` has a worktree
+/// already (a later run of it finds that), or `from` has none of this repo. Otherwise `from`'s
+/// worktree loses whatever it left uncommitted (its work is merged; its ignored build output
+/// stays), detaches at the default branch as fetched just now, as a lane's starts, and moves to
+/// `key`'s place. The local branch it was left on goes, as `remove` would take it.
+pub async fn lane_from(code_dir: &Path, remote: &str, repo: &str, key: &str, from: &str) -> Result<Option<Workspace>> {
+    let (clone, dir) = paths(code_dir, repo, key)?;
+    let (_, old) = paths(code_dir, repo, from)?;
+    if dir.exists() || repo_of(code_dir, from).as_deref() != Some(repo) {
+        return Ok(None);
+    }
+    let target = sync(&clone, remote).await?;
+    let was = git(&old, &["symbolic-ref", "--quiet", "--short", "HEAD"]).await.ok();
+    let base = git(&clone, &["rev-parse", &target]).await?;
+    /* All in the old place first: should one fail, nothing has moved, and `from`'s sweep takes it. */
+    git(&old, &["reset", "--quiet", "--hard"]).await?;
+    git(&old, &["clean", "--quiet", "-fd"]).await?;
+    git(&old, &["switch", "--quiet", "--detach", &base]).await?;
+    if let Some(was) = was {
+        let _ = git(&clone, &["branch", "-D", &was]).await;
+    }
+    git(
+        &clone,
+        &["worktree", "move", &old.to_string_lossy(), &dir.to_string_lossy()],
+    )
+    .await?;
+    Ok(Some(Workspace {
+        repo: repo.into(),
+        key: key.into(),
+        dir,
+        clone,
+        branch: "HEAD".into(),
+        base,
+        target,
+        fresh: true,
+        read_only: false,
+        pull_requests: true,
+        after: Some(from.into()),
+        lane: true,
+        handoff: None,
     }))
 }
 
@@ -403,6 +455,7 @@ pub async fn view(code_dir: &Path, remote: &str, repo: &str, key: &str) -> Resul
         read_only: true,
         pull_requests: true,
         after: None,
+        handoff: None,
         lane: false,
     })
 }
@@ -910,6 +963,42 @@ mod tests {
         /* A worker's worktree is never measured as a stack. */
         let worker = Workspace { lane: false, ..ws.clone() };
         assert_eq!(changed_files(&worker).await.unwrap().files, vec!["b.txt", "c.txt", "d.txt"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// COPL-244: a story that depends on a closed one carries on in its lane worktree, moved to
+    /// its own place and detached at the default branch as fetched now. What was left uncommitted
+    /// goes, ignored build output stays, and the branch it was left on goes. With a worktree of
+    /// its own already, or nothing to carry on from, nothing is touched.
+    #[tokio::test]
+    async fn a_lane_carries_on_in_the_worktree_of_the_story_it_waited_on() {
+        let root = scratch("lane-from");
+        let remote = origin(&root).await;
+        let code = root.join("code");
+        let a = lane(&code, &remote, "o/r", "COPL-226").await.unwrap();
+        git(&a.dir, &["switch", "--quiet", "-c", "copl-230-last", "origin/main"]).await.unwrap();
+        commit(&a.dir, &[(".gitignore", "build/\n"), ("done.txt", "1")], "last").await;
+        std::fs::create_dir_all(a.dir.join("build")).unwrap();
+        std::fs::write(a.dir.join("build/out"), "1").unwrap();
+        std::fs::write(a.dir.join("stray.txt"), "1").unwrap();
+
+        let b = lane_from(&code, &remote, "o/r", "COPL-227", "COPL-226").await.unwrap().unwrap();
+        assert_eq!(b.dir, code.join("work/COPL-227"));
+        assert!(!a.dir.exists());
+        assert!(b.lane && b.fresh && b.after.as_deref() == Some("COPL-226"));
+        assert_eq!(current_branch(&b.dir).await, None);
+        assert_eq!(
+            git(&b.dir, &["rev-parse", "HEAD"]).await.unwrap(),
+            git(&b.dir, &["rev-parse", "origin/main"]).await.unwrap()
+        );
+        assert_eq!(b.base, git(&b.dir, &["rev-parse", "origin/main"]).await.unwrap());
+        assert!(b.dir.join("build/out").exists(), "ignored build output stays");
+        assert!(!b.dir.join("stray.txt").exists(), "what was left uncommitted goes");
+        assert!(git(&b.clone, &["rev-parse", "--verify", "--quiet", "refs/heads/copl-230-last"]).await.is_err());
+
+        /* Its own worktree already, or nothing to carry on from: left alone. */
+        assert!(lane_from(&code, &remote, "o/r", "COPL-227", "COPL-226").await.unwrap().is_none());
+        assert!(lane_from(&code, &remote, "o/r", "COPL-228", "COPL-999").await.unwrap().is_none());
         let _ = std::fs::remove_dir_all(&root);
     }
 

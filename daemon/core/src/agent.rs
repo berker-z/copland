@@ -1912,7 +1912,7 @@ impl RunCtx {
         in it (COPL-189); its branch lives on in the remote. */
         if let Some(ws) = &workspace {
             if let Ok(t) = self.api.task(&self.agent.token, &wake.task_id).await {
-                if t.completed_at.is_some() && (ws.lane || !self.kept_for_chain(&t).await) {
+                if t.completed_at.is_some() && !self.kept_for_chain(&t, ws.lane).await {
                     match workspace::remove(&self.agent.code_dir, &ws.repo, &ws.key).await {
                         Ok(_) => tracing::info!(task = %key, "task closed; its worktree is removed"),
                         Err(e) => tracing::warn!(task = %key, "removing its worktree: {e:#}"),
@@ -1971,10 +1971,12 @@ impl RunCtx {
         }
     }
 
-    /// Whether a closed task's worktree stays for a task waiting on it (`chain::waited_on`). Only
-    /// with `resume_chains`: this agent's own run on it is ending, and it would carry on in it.
-    async fn kept_for_chain(&self, task: &crate::api::Task) -> bool {
-        if !self.agent.resume_chains {
+    /// Whether a closed task's worktree stays for a task waiting on it (`chain::waited_on`). For a
+    /// task, only with `resume_chains`: this agent's own run on it is ending, and it would carry
+    /// on in it. A story's lane worktree, always: a story waiting on it carries on in it whatever
+    /// `resume_chains` says (COPL-244).
+    async fn kept_for_chain(&self, task: &crate::api::Task, lane: bool) -> bool {
+        if !self.agent.resume_chains && !lane {
             return false;
         }
         match self.api.dependents(&self.agent.token, &task.id).await {
@@ -2196,7 +2198,10 @@ impl RunCtx {
             task.has_children(),
         );
         let source = board.repos.first().map(|r| r.source());
-        let after = match (&self.user_id, self.agent.resume_chains && role == Role::Worker) {
+        /* A chain's next task (with resume_chains), or a lane whose story depends on another, which
+        always carries on from it (COPL-244). */
+        let carries = (self.agent.resume_chains && role == Role::Worker) || role == Role::Lane;
+        let after = match (&self.user_id, carries) {
             (Some(me), true) => self.carries_on_from(&task, me).await,
             _ => None,
         };
@@ -2285,13 +2290,57 @@ impl RunCtx {
             Role::Worker if carried.is_some() => carried.expect("carried"),
             Role::Worker => workspace::realize(dir, &src.remote, &src.dir, key, &task.title).await?,
             Role::Lead => workspace::view(dir, &src.remote, &src.dir, key).await?,
-            Role::Lane => workspace::lane(dir, &src.remote, &src.dir, key).await?,
+            Role::Lane => self.lane_workspace(dir, &src.remote, &src.dir, key, after.as_deref()).await?,
             Role::Workdir | Role::Skip => return Ok(None),
         };
         Ok(Some(Workspace {
             pull_requests: src.pull_requests,
             ..ws
         }))
+    }
+
+    /// A story's lane worktree (COPL-236). One whose story depends on a closed story `after`
+    /// carries on in that story's worktree, when it is there, and either way starts from its
+    /// handoff (COPL-244), in a fresh session.
+    async fn lane_workspace(&self, dir: &std::path::Path, remote: &str, repo: &str, key: &str, after: Option<&str>) -> Result<Workspace> {
+        let carried = match after {
+            Some(after) => match workspace::lane_from(dir, remote, repo, key, after).await {
+                Ok(ws) => ws,
+                Err(e) => {
+                    tracing::warn!(task = %key, "carrying on in {after}'s worktree: {e:#}; starting a new one");
+                    None
+                }
+            },
+            None => None,
+        };
+        let ws = match carried {
+            Some(ws) => ws,
+            None => workspace::lane(dir, remote, repo, key).await?,
+        };
+        let handoff = match after {
+            Some(after) => Some(chain::Handoff {
+                from: after.to_string(),
+                text: self.handoff_of(after).await,
+            }),
+            None => None,
+        };
+        Ok(Workspace { handoff, ..ws })
+    }
+
+    /// The newest handoff on task `key` (`chain::latest_handoff`), or None when it has none or its
+    /// comments can't be read.
+    async fn handoff_of(&self, key: &str) -> Option<String> {
+        let read = async {
+            let task = self.api.task(&self.agent.token, key).await?;
+            self.api.comments(&self.agent.token, &task.id).await
+        };
+        match read.await {
+            Ok(comments) => chain::latest_handoff(&comments).map(|c| c.text.clone()),
+            Err(e) => {
+                tracing::warn!(task = %key, "reading its handoff: {e}");
+                None
+            }
+        }
     }
 
     fn summary(&self, run: &str, task: &str, outcome: String, failed: bool) {

@@ -710,6 +710,11 @@ docs/DESIGN.md under Touch.
   marker `HANDOFF_MARKER` ("## Handoff", `src/domain/runs.ts`) and its four
   parts; every lane run writes one, and a big session hands off at a clean
   point with `finish_run { handoff: true }`. Pinned in `checks/mcp.check.ts`
+- A dependent lane carries on from its handoff (COPL-244, daemon): a story
+  that depends on a closed story takes its worktree (`workspace::lane_from`)
+  and quotes its newest `## Handoff` comment in the prompt, at comment
+  trust, reporting `fromHandoff`; the closed story's worktree is kept for
+  it. Mid-lane handoffs (a fresh session after `handoff: true`) are COPL-245
 - Messages in the browser (COPL-108, for COPL-44): one line to message an
   agent on its settings page (saying it waits for the next run while one is
   going), a nudge in the task modal's header for your own agents on the

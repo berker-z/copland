@@ -54,6 +54,27 @@ pub fn waited_on(done: &Task, dependents: &[Dependent], code_dir: &Path) -> bool
     })
 }
 
+/// The first line of a handoff (COPL-243): a comment a lane run writes on its story before it
+/// ends. The same string as `HANDOFF_MARKER` in `src/domain/runs.ts`; a test reads it there.
+pub const HANDOFF_MARKER: &str = "## Handoff";
+
+/// What a lane carries on from (COPL-244): the story it continues, and that story's newest
+/// handoff, or None when it left none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Handoff {
+    pub from: String,
+    pub text: Option<String>,
+}
+
+/// The newest of a task's comments (`GET /api/tasks/:id/comments`, oldest first) whose first line
+/// is the marker: its handoff.
+pub fn latest_handoff(comments: &[crate::api::Comment]) -> Option<&crate::api::Comment> {
+    comments
+        .iter()
+        .filter(|c| c.text.lines().next().map(str::trim) == Some(HANDOFF_MARKER))
+        .max_by(|a, b| a.created_at.cmp(&b.created_at))
+}
+
 /// A run's session, kept with the run for the next task of its chain.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
@@ -180,6 +201,32 @@ fn copy_dir(from: &Path, to: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    /// COPL-243/244: the marker is the Worker's, read from its source, and the newest comment
+    /// that starts with it is the handoff; one that only mentions it further down isn't.
+    #[test]
+    fn a_handoff_is_the_newest_comment_starting_with_the_marker() {
+        let runs = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../src/domain/runs.ts")).unwrap();
+        assert!(
+            runs.contains(&format!("export const HANDOFF_MARKER = {HANDOFF_MARKER:?};")),
+            "HANDOFF_MARKER differs from src/domain/runs.ts"
+        );
+        let comment = |id: &str, at: &str, text: &str| crate::api::Comment {
+            id: id.into(),
+            author_handle: "me/dev".into(),
+            text: text.into(),
+            created_at: at.into(),
+        };
+        let comments = [
+            comment("a", "2026-12-01T00:00:00Z", "## Handoff\nfirst"),
+            comment("b", "2026-12-02T00:00:00Z", "## Handoff \nsecond"),
+            comment("c", "2026-12-03T00:00:00Z", "a note\n## Handoff\nnot one"),
+            comment("d", "2026-12-04T00:00:00Z", "## Handoffs are great"),
+        ];
+        assert_eq!(latest_handoff(&comments).map(|c| c.id.as_str()), Some("b"));
+        assert!(latest_handoff(&comments[2..]).is_none());
+        assert!(latest_handoff(&[]).is_none());
+    }
+
     use super::*;
 
     fn task(depends: &[&str], assignees: &[&str]) -> Task {

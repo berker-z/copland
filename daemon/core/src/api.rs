@@ -285,6 +285,17 @@ pub struct Claim {
     pub run: String,
 }
 
+/// A comment on a task, as `GET /api/tasks/:id/comments` lists them (oldest first): what a lane
+/// reads a handoff from (COPL-244).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Comment {
+    pub id: String,
+    pub author_handle: String,
+    pub text: String,
+    pub created_at: String,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Run {
@@ -992,6 +1003,13 @@ impl Api {
     /// Report the machine this daemon runs on, with the agent's own token (never a run's secret).
     pub async fn report_host(&self, token: &Secret, report: &HostReport) -> ApiResult<HostReported> {
         self.send(self.http.put(self.url("/api/hosts/self")).json(report), token)
+            .await
+    }
+
+    /// A task's comments, oldest first, by its id (COPL-244: a lane reads the handoff of the story
+    /// it carries on from).
+    pub async fn comments(&self, cred: &Secret, task_id: &str) -> ApiResult<Vec<Comment>> {
+        self.send(self.http.get(self.url(&format!("/api/tasks/{task_id}/comments"))), cred)
             .await
     }
 
