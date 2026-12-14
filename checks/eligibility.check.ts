@@ -200,7 +200,7 @@ for (const [name, partial, want] of [
   const viewer = { user: { id: "dev" } } as Parameters<typeof getReady>[1];
   const away = task("away", "todo");
   const others = task("gh", "todo", { who: ["sam"] });
-  const { tasks } = (await (await getReady(env, viewer)).json()) as { tasks: Array<{ id: string }> };
+  const { tasks } = (await (await getReady(env, viewer)).json()) as { tasks: Array<{ id: string; resume: boolean }> };
   const offered = new Set(tasks.map((r) => r.id));
   const { results } = (await env.DB.prepare(
     `SELECT t.id, (${dispositionSql("?1")}) AS d FROM tasks t JOIN stages s ON s.id = t.stage_id
@@ -209,9 +209,10 @@ for (const [name, partial, want] of [
   )
     .bind("dev")
     .all<{ id: string; d: string }>()) as { results: Array<{ id: string; d: string }> };
-  const ready = results.filter((r) => r.d === "ready").map((r) => r.id);
-  t("ready offers every ready task", ready.length > 0 && ready.length < 50 && ready.every((id) => offered.has(id)));
-  t("and nothing that isn't ready", tasks.every((r) => sqlOf(r.id) === "ready"));
+  const ready = results.filter((r) => r.d === "ready" || r.d === "merge_due").map((r) => r.id);
+  t("ready offers every ready task, and every merge continuation", ready.length > 0 && ready.length < 50 && ready.every((id) => offered.has(id)));
+  t("and nothing else", tasks.every((r) => sqlOf(r.id) === "ready" || sqlOf(r.id) === "merge_due"));
+  t("a continuation says it resumes, ready work doesn't", tasks.length > 0 && tasks.every((r) => r.resume === (sqlOf(r.id) === "merge_due")) && tasks.some((r) => r.resume));
   t("nor a task on a board the agent isn't on, nor someone else's", !offered.has(away) && !offered.has(others));
 }
 

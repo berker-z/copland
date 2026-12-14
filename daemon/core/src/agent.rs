@@ -451,7 +451,6 @@ impl AgentLoop {
             host: self.host.clone(),
             account: self.account.shared.clone(),
             account_cap: self.accounts.cap(),
-            boards_heard: self.boards_heard.subscribe(),
         }
     }
 
@@ -1664,14 +1663,6 @@ pub fn lane_unfinished<'a>(
         .map(|(t, _)| *t)
 }
 
-/// How often a task waiting for its merge turn reads the lock without a board change to wake it
-/// (COPL-230): the socket may have dropped one.
-const MERGE_RECHECK: Duration = if cfg!(test) {
-    Duration::from_millis(50)
-} else {
-    Duration::from_secs(5 * 60)
-};
-
 /// How many handoffs in a row a lane may make with no task of its story closed between them
 /// (COPL-245): past that, it is going round in circles, and the next is treated as unfinished.
 pub const HANDOFFS_MAX: u32 = 5;
@@ -1861,8 +1852,6 @@ struct RunCtx {
     /// daemon's cap on it (COPL-234).
     account: Option<String>,
     account_cap: usize,
-    /// Bumped by each board change the live socket hears (`AgentLoop::boards_heard`).
-    boards_heard: watch::Receiver<u64>,
 }
 
 /// What Copland said when it refused a run for its account being full: its own words.
@@ -1928,7 +1917,11 @@ impl RunCtx {
     /// One wake's work: a session, and for a lane that hands off (COPL-245) the next one right
     /// away, in the same slot, until a session ends another way.
     async fn work(self, me: &str, wake: Wake) -> Done {
-        let mut lanes = LaneSessions::default();
+        /* A merge continuation (COPL-293) carries on from its handoff, as a lane's fresh session does. */
+        let mut lanes = LaneSessions {
+            continuing: wake.resume,
+            ..Default::default()
+        };
         let mut wake = wake;
         loop {
             match self.session(me, wake, &mut lanes).await {
@@ -1940,9 +1933,16 @@ impl RunCtx {
                         tracing::info!(task = %next.task_key, "handed off, and this box is off in Copland; not carrying on here");
                         return Done::ran(next, None, false);
                     }
-                    if !self.merge_turn(&next).await {
-                        /* Shutting down, or the box went off, while it waits: nothing to remember, the next start finds it again. */
-                        return Done::ran(next, None, false);
+                    if self.queued_for_merge(&next).await {
+                        /* Queued behind someone for its merge turn (COPL-293): the job ends here, holding no slot
+                        and no seat on its account. Its place is the task's, and once its turn comes Copland
+                        offers it as ready work again, to this box or whichever of the agent's is on then.
+                        Remembered as it is, so its unread items don't start it again meanwhile, and not as a
+                        continuation, so the one Copland offers goes through the guard. */
+                        let mut parked = next;
+                        parked.resume = false;
+                        let updated = self.updated_at(&parked.task_id).await;
+                        return Done::ran(parked, updated, false);
                     }
                     wake = next;
                 }
@@ -2182,45 +2182,29 @@ impl RunCtx {
         }
     }
 
-    /// After a handoff, before the next session (COPL-230): while the task waits in a merge lock's
-    /// queue with its turn not yet come, wait, waking on each board change the live socket hears
-    /// (its turn coming is one, on the task) and every `MERGE_RECHECK` without one. The runtime isn't
-    /// running meanwhile. False when the daemon is shutting down, or this box goes off in Copland
-    /// meanwhile (COPL-265), which is looked at on each wake.
-    async fn merge_turn(&self, wake: &Wake) -> bool {
-        let mut heard = self.boards_heard.clone();
-        let mut shutdown = self.shutdown.clone();
-        let mut said = false;
-        loop {
-            let locks = match self.api.merge_locks(&self.agent.token, &wake.task_id).await {
-                Ok(locks) => locks,
-                Err(e) => {
-                    tracing::debug!(task = %wake.task_key, "reading its merge locks: {e}");
-                    Vec::new()
-                }
-            };
-            let Some(lock) = locks.iter().find(|l| l.waits(&wake.task_key)) else {
-                if said {
-                    tracing::info!(task = %wake.task_key, "its merge turn has come; carrying on");
-                }
-                return true;
-            };
-            if said && !self.box_on().await {
-                tracing::info!(task = %wake.task_key, "this box went off in Copland while it waited for its merge turn; not carrying on here");
+    /// After a handoff, before the next session (COPL-230): whether the task waits in a merge lock's
+    /// queue with its turn not yet come, behind a holder or another task. Then its job ends rather than
+    /// wait in its slot (COPL-293): Copland offers it again once its turn has come. False when it is in
+    /// no queue, its turn has come, or the locks can't be read, and the next session starts at once, as
+    /// a lane's does after any handoff; a session that finds itself queued hands off again.
+    async fn queued_for_merge(&self, wake: &Wake) -> bool {
+        let locks = match self.api.merge_locks(&self.agent.token, &wake.task_id).await {
+            Ok(locks) => locks,
+            Err(e) => {
+                tracing::debug!(task = %wake.task_key, "reading its merge locks: {e}");
                 return false;
             }
-            if !said {
-                let holder = lock.holder.as_ref().map_or("nobody yet".to_string(), |h| format!("{} ({})", h.key, h.handle));
-                tracing::info!(task = %wake.task_key, repo = %lock.repo, "waiting for its merge turn: {holder} holds the lock");
-                said = true;
-            }
-            heard.borrow_and_update();
-            tokio::select! {
-                _ = heard.changed() => {}
-                _ = tokio::time::sleep(MERGE_RECHECK) => {}
-                _ = shutdown.wait_for(|s| *s) => return false,
-            }
-        }
+        };
+        let Some(lock) = locks.iter().find(|l| l.waits(&wake.task_key)) else {
+            return false;
+        };
+        let holder = lock.holder.as_ref().map_or("nobody yet".to_string(), |h| format!("{} ({})", h.key, h.handle));
+        tracing::info!(
+            task = %wake.task_key,
+            repo = %lock.repo,
+            "queued for its merge turn ({holder} holds the lock); its job ends here, and Copland offers it again when its turn comes"
+        );
+        true
     }
 
     /// Where a lane's story stands (COPL-245): its leaf tasks done, whether it is open, and its
@@ -2364,6 +2348,7 @@ impl RunCtx {
             oldest: batch.first().map(|m| m.at.clone()).unwrap_or_default(),
             mentioned: true,
             commented: true,
+            resume: false,
         };
         let n = batch.len();
         tracing::info!(messages = n, "waking for {n} message(s)");
@@ -2909,6 +2894,8 @@ mod tests {
         off_after_finish: AtomicBool,
         /// Starting a run is refused with a 409 `host_off`, whatever `GET /api/me` says.
         host_off: AtomicBool,
+        /// Its merge turn has come (COPL-293): `GET /api/tasks/ready` offers it as a continuation.
+        resume: AtomicBool,
     }
 
     impl Fake {
@@ -3013,6 +3000,10 @@ mod tests {
                     self.marked.lock().unwrap().push(said["ids"].clone());
                     (200, r#"{"unread":0}"#.into())
                 }
+                "GET /api/tasks/ready" if self.resume.load(Ordering::SeqCst) => (
+                    200,
+                    r#"{"tasks":[{"id":"t1","key":"COPL-1","boardId":"b1","updatedAt":"2026-10-04T23:00:00Z","resume":true}]}"#.into(),
+                ),
                 "GET /api/tasks/ready" => (200, r#"{"tasks":[]}"#.into()),
                 "GET /api/boards" => (200, r#"[{"id":"b1","key":"COPL","name":"copland"}]"#.into()),
                 "GET /api/boards/b1/shell" => {
@@ -3391,17 +3382,87 @@ mod tests {
         assert!(!last.failed && last.outcome == "completed", "{last:?}");
     }
 
-    /// COPL-230: after a handoff, the next session waits while its story waits for its merge turn,
-    /// and starts once the turn has come.
-    #[tokio::test]
-    async fn a_handoff_waits_for_its_merge_turn() {
-        let Some((fake, prompts, last)) = lane_waiting("merge-turn", 1, false, 3, false).await else {
+    /// A lane that hands off queued for its merge turn, its runtime a script that keeps each prompt
+    /// in the worktree (COPL-293). Its job ends there; then, with `restart` on a fresh loop, its turn
+    /// comes and Copland offers it as a continuation. The fake, the prompts, and the loop's state once
+    /// parked: its runs going then. None when the sandbox can't run here.
+    async fn lane_parked(name: &str, restart: bool) -> Option<(Arc<Fake>, Vec<String>, usize)> {
+        let root = std::env::temp_dir().join(format!("copland-park-{name}-{}", std::process::id()));
+        let remote = bare_remote(&root);
+        let fake = Arc::new(Fake::default());
+        *fake.remote.lock().unwrap() = Some(remote.display().to_string());
+        fake.story.store(true, Ordering::SeqCst);
+        fake.handoffs.store(1, Ordering::SeqCst);
+        /* Its first read of the locks: queued behind COPL-9. */
+        fake.merge_waits.store(1, Ordering::SeqCst);
+        let script = ["sh", "-c", "printf '%s\\n=====\\n' \"$1\" >> prompts.log", "sh", "{prompt}"];
+        let mut a = agent(&["true"], Some(&script));
+        a.code_dir = root.join("code");
+        if let Err(said) = sandbox::of(&a).probe() {
+            eprintln!("the sandbox doesn't work here; skipping: {said}");
+            let _ = std::fs::remove_dir_all(&root);
+            return None;
+        }
+        let url = fake.start();
+        let mut l = Looping::start_agent(&url, name, a.clone(), false);
+        let wait = |what: &'static str, done: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while !done() {
+                assert!(std::time::Instant::now() < deadline, "timed out waiting: {what}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        tokio::task::block_in_place(|| {
+            wait("the first session to finish", &|| fake.count("POST /api/runs/run-1/finish") >= 1 && l.state.borrow().agents[0].runs.is_empty())
+        });
+        /* Parked: a few more polls, and nothing starts. */
+        let polls = fake.count("GET /api/inbox");
+        tokio::task::block_in_place(|| wait("three polls", &|| fake.count("GET /api/inbox") >= polls + 3));
+        let going = l.state.borrow().agents[0].runs.len();
+        assert_eq!(fake.count("POST /api/runs"), 1, "parked: no second session while queued");
+        if restart {
+            l.stop().await;
+            /* Its inbox read meanwhile, so only Copland's offer can start it. */
+            fake.marked.lock().unwrap().push(serde_json::json!(["i1"]));
+            l = Looping::start_agent(&url, name, a, false);
+        }
+        fake.resume.store(true, Ordering::SeqCst);
+        tokio::task::block_in_place(|| wait("the continuation to finish", &|| fake.count("POST /api/runs/run-1/finish") >= 2));
+        /* Its turn still due, unchanged: no third session. */
+        let polls = fake.count("GET /api/inbox");
+        tokio::task::block_in_place(|| wait("three polls", &|| fake.count("GET /api/inbox") >= polls + 3 && l.state.borrow().agents[0].runs.is_empty()));
+        l.stop().await;
+        let prompts = std::fs::read_to_string(root.join("code/work/COPL-1/prompts.log")).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&root);
+        let prompts = prompts.split("=====\n").filter(|p| !p.is_empty()).map(String::from).collect();
+        Some((fake, prompts, going))
+    }
+
+    /// COPL-293: a lane that hands off queued behind someone for its merge turn ends its job, holding
+    /// no slot, and starts again from its handoff when Copland offers it as a continuation.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_handoff_queued_for_its_merge_parks_and_resumes_when_offered() {
+        let Some((fake, prompts, going)) = lane_parked("merge-park", false).await else {
             return;
         };
-        assert_eq!(fake.count("POST /api/runs"), 2, "two sessions");
-        assert_eq!(fake.count("GET /api/tasks/t1/merge-lock"), 4, "three reads waiting, one with its turn come");
-        assert_eq!(prompts.split("=====\n").filter(|p| !p.is_empty()).count(), 2);
-        assert!(!last.failed, "{last:?}");
+        assert_eq!(going, 0, "parked, it holds no slot");
+        assert_eq!(fake.count("POST /api/runs"), 2, "two sessions, and no third on the same offer");
+        assert_eq!(fake.count("GET /api/tasks/t1/merge-lock"), 1, "read once, after the handoff; never waited on");
+        assert_eq!(prompts.len(), 2, "{prompts:?}");
+        assert!(prompts[1].contains("You are continuing COPL-1 in a fresh session"), "{}", prompts[1]);
+        assert!(prompts[1].contains("> ## Handoff"), "{}", prompts[1]);
+    }
+
+    /// COPL-293: the same after the daemon restarts while the lane waits: nothing in memory carries it,
+    /// Copland's offer does, and the session carries on in the lane's worktree from its handoff.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_parked_merge_resumes_after_a_restart() {
+        let Some((fake, prompts, _)) = lane_parked("merge-restart", true).await else {
+            return;
+        };
+        assert_eq!(fake.count("POST /api/runs"), 2, "{:?}", fake.calls.lock().unwrap());
+        assert_eq!(prompts.len(), 2, "both sessions in the one worktree: {prompts:?}");
+        assert!(prompts[1].contains("You are continuing COPL-1 in a fresh session"), "{}", prompts[1]);
     }
 
     /// Whose turn it is (COPL-230): a task waits behind a holder, or behind another task ahead of it

@@ -34,6 +34,12 @@ board doc "orchestration hardening, later".
       story held for review, a lane's pushed tasks and a queued merge stay;
       a stale merge place no longer blocks recovery; the move is guarded
       (`patchTask`'s `guard`) against a claim or a close after it looked.
+- [x] A queued merge comes back by itself (COPL-293): a lane queued for the
+      merge lock ends its job, no slot held; the cron tidies every line,
+      places of closed, deleted or reassigned tasks included, and a turn
+      that has come is offered by `GET /api/tasks/ready` with `resume`, to
+      whichever box is on. `checks/mergeResume.check.ts`, and the daemon's
+      park-and-resume tests, a restart among them.
 
 ### Which box runs each agent (COPL-262)
 

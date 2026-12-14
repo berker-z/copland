@@ -120,7 +120,7 @@ export const ROUTE_COVERAGE: Record<string, Coverage> = {
   "POST /api/tasks/:id/merge-lock": { tools: ["merge_lock"] },
   "DELETE /api/tasks/:id/merge-lock": { tools: ["merge_lock"] },
   "GET /api/tasks/:id/merge-lock": { tools: ["merge_lock"] },
-  "GET /api/tasks/ready": { skip: "not yet: what the caller can start now (todo, dependencies closed, unclaimed); the daemon pulls it, an assistant asks my_work" },
+  "GET /api/tasks/ready": { skip: "not yet: what the caller can start now (ready by the one rule, and merge continuations whose turn has come); the daemon pulls it, an assistant asks my_work" },
   "GET /api/tasks/mine": { tools: ["my_work"] },
   "GET /api/tasks/:id/dependents": {
     skip: "not yet: the open tasks waiting on a task; the daemon reads it for its chains, an assistant finds them with list_tasks",

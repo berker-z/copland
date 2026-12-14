@@ -59,8 +59,11 @@ export const BUDGETS: Record<string, Budget> = {
      Ready is one rule shared with the sweep (COPL-291, repo/eligibility.ts),
      a CASE that asks in one fixed order for every caller (claim, merge
      place, dependencies, lane): two rows more on the seed than the order
-     tuned for this route alone, and no more as history grows; 44 before. */
-  "GET /api/tasks/ready": { rows: 46, flat: true },
+     tuned for this route alone, and no more as history grows; 44 before.
+     It offers merge continuations too (COPL-293), so the caller's tasks in
+     an active stage are asked as well: the seed's one, claimed, costs its
+     claim's two rows; 46 before. */
+  "GET /api/tasks/ready": { rows: 48, flat: true },
   "GET /api/tasks/mine": { rows: 5731, flat: false },
   "GET /api/messages/recipients": { rows: 15, flat: true },
   /* Settings › access (COPL-159): yours, and the apps connected as your

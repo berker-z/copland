@@ -4,8 +4,10 @@
    A run takes its repo's merge lock before it brings in main and merges, and
    lets go when its merges are in. A run that can't have it is queued, first
    come first served, by the task it named (a lane's story, or a lone task),
-   so the queue outlives the session that joined it: a queued lane hands off
-   and its daemon starts the next session when its turn comes.
+   so the queue outlives the session that joined it: a queued lane hands off,
+   its daemon lets the job go, and when its turn comes Copland offers it as
+   ready work again (merge_due, domain/eligibility.ts, COPL-293), to whichever
+   of the agent's boxes is on.
 
    Pure rules here; the table is migrations/0045_merge_turns.sql and the
    routes are worker/routes/mergeLock.ts.
@@ -29,6 +31,12 @@ export interface MergeTurnRow {
   turnSince: string | null;
   /** Its run is running and heard from within its lease. Only matters while it holds. */
   runLive: boolean;
+  /**
+   * Its task no longer wants the place (COPL-293): closed, cancelled or
+   * deleted, or no longer assigned to whoever queued it. Such a place is
+   * dropped, held or waiting, so it never blocks itself or anyone else.
+   */
+  gone?: boolean;
 }
 
 /** A repo's lock after the dead and the late are dropped: who holds it, and who waits, in order. */
@@ -43,14 +51,17 @@ export interface MergeLine {
  * Who holds a repo's lock and who waits, at `now`. A holder goes when its run
  * isn't live (the lock expires with the run's lease) or it has held past
  * MERGE_LOCK_MAX_MS; a waiting task goes when its turn came more than
- * MERGE_TURN_MS ago and it never took the lock.
+ * MERGE_TURN_MS ago and it never took the lock. Either goes when its task
+ * is gone (closed, deleted, reassigned).
  */
 export function mergeLine(rows: readonly MergeTurnRow[], now: number): MergeLine {
   const dropped: string[] = [];
   let holder: MergeTurnRow | null = null;
   const queue: MergeTurnRow[] = [];
   for (const row of rows) {
-    if (row.heldSince !== null) {
+    if (row.gone) {
+      dropped.push(row.taskId);
+    } else if (row.heldSince !== null) {
       if (!row.runLive || now - Date.parse(row.heldSince) > MERGE_LOCK_MAX_MS) dropped.push(row.taskId);
       else holder = row;
     } else if (row.turnSince !== null && now - Date.parse(row.turnSince) > MERGE_TURN_MS) {

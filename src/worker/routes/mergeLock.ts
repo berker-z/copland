@@ -42,6 +42,7 @@ interface TurnRow {
   held_since: string | null;
   turn_since: string | null;
   live: number;
+  gone: number;
   key: string;
   handle: string;
   board_id: string;
@@ -56,6 +57,8 @@ async function turnsOf(db: D1Database, repo: string): Promise<Turn[]> {
     .prepare(
       `SELECT m.task_id, m.user_id, m.run_id, m.queued_at, m.held_since, m.turn_since, t.board_id,
               coalesce(r.status = 'running' AND r.last_seen_at > CASE r.kind WHEN 'interactive' THEN ?3 ELSE ?2 END, 0) AS live,
+              (t.deleted_at IS NOT NULL OR t.completed_at IS NOT NULL
+               OR NOT EXISTS (SELECT 1 FROM task_assignees a WHERE a.task_id = m.task_id AND a.user_id = m.user_id)) AS gone,
               b.key || '-' || t.number AS key, u.handle
          FROM merge_turns m
          JOIN tasks t ON t.id = m.task_id
@@ -74,6 +77,7 @@ async function turnsOf(db: D1Database, repo: string): Promise<Turn[]> {
     heldSince: r.held_since,
     turnSince: r.turn_since,
     runLive: r.live === 1,
+    gone: r.gone === 1,
     key: r.key,
     handle: r.handle,
     boardId: r.board_id,
@@ -258,6 +262,22 @@ export async function getMergeLock(env: Env, viewer: Viewer, id: string): Promis
     locks.push(lockOf(repo, line, await seenBoards(db, viewer, line)));
   }
   return json({ locks });
+}
+
+/**
+ * Every repo's line tidied, from the cron (COPL-293): a holder whose run died
+ * or held too long, a turn come and gone, a place whose task closed, was
+ * deleted or reassigned, all go, and the first in line hears its turn has
+ * come, whether or not anyone writes the lock again. Its turn come, the task
+ * is ready work again (merge_due), so whichever of its agent's boxes is on
+ * starts it, a daemon restarted meanwhile included.
+ */
+export async function tidyMergeLocks(db: D1Database, changes: Changes): Promise<void> {
+  const { results } = await db.prepare(`SELECT DISTINCT repo FROM merge_turns`).all<{ repo: string }>();
+  for (const { repo } of results) {
+    const { touched } = await tidy(db, repo);
+    if (touched.length) await announce(db, changes, touched);
+  }
 }
 
 /**

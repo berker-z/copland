@@ -110,6 +110,9 @@ pub struct Wake {
     pub mentioned: bool,
     /// One of them is a comment (a mention is one too).
     pub commented: bool,
+    /// Copland offers it as a merge continuation whose turn has come (COPL-293): its run carries
+    /// on from the handoff, and the guard lets it through once even though the task is unchanged.
+    pub resume: bool,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -149,10 +152,12 @@ fn oldest_first(messages: &mut [Message]) {
 /// Group unread items by task, leaving out the agent's own and those without a task.
 /// Add the tasks the agent can start now (GET /api/tasks/ready) to the plan, as wakes with no
 /// items: nothing was said, the task is simply ready. One already woken by its inbox stays as it
-/// is. The guard treats them like any other: a task a run already had wakes again only once it changed.
+/// is, but takes on the ready one's `resume`. The guard treats them like any other: a task a run
+/// already had wakes again only once it changed, except a merge continuation (see `check`).
 pub fn add_ready(plan: &mut Plan, ready: &[ReadyTask]) {
     for r in ready {
-        if plan.wakes.iter().any(|w| w.task_id == r.id) {
+        if let Some(w) = plan.wakes.iter_mut().find(|w| w.task_id == r.id) {
+            w.resume |= r.resume;
             continue;
         }
         plan.wakes.push(Wake {
@@ -162,6 +167,7 @@ pub fn add_ready(plan: &mut Plan, ready: &[ReadyTask]) {
             oldest: r.updated_at.clone(),
             mentioned: false,
             commented: false,
+            resume: r.resume,
         });
     }
     plan.wakes
@@ -197,6 +203,7 @@ pub fn plan(me: &Identity, items: &[InboxItem]) -> Plan {
             oldest: item.created_at.clone(),
             mentioned: false,
             commented: false,
+            resume: false,
         });
         wake.items.push(item.id.clone());
         if item.created_at < wake.oldest {
@@ -262,6 +269,8 @@ struct Memory {
     updated_at: Option<String>,
     /// The last claim was refused because another run held it.
     held: bool,
+    /// The last run was a merge continuation's (COPL-293).
+    resumed: bool,
 }
 
 #[derive(Debug, Default)]
@@ -284,8 +293,13 @@ pub enum Check {
 pub type Current<'a> = Option<(&'a str, bool)>;
 
 impl WakeGuard {
+    /// A merge continuation (COPL-293) is new unless the last run on it was one too: a lane that
+    /// handed off to wait for its turn left the task as it was, and its turn coming changes nothing
+    /// on the task, only Copland's word that it may go on. Once a continuation has run, the next
+    /// needs a change like any other wake, so a turn that stays due starts no second run here.
     pub fn check(&self, wake: &Wake) -> Check {
         match self.tasks.get(&wake.task_id) {
+            Some(m) if wake.resume && !m.resumed => Check::New,
             Some(m) if wake.items.iter().all(|id| m.seen.contains(id)) => Check::Seen {
                 updated_at: m.updated_at.clone(),
                 held: m.held,
@@ -313,10 +327,12 @@ impl WakeGuard {
             seen: HashSet::new(),
             updated_at: None,
             held: false,
+            resumed: false,
         });
         memory.seen.extend(wake.items.iter().cloned());
         memory.updated_at = updated_at;
         memory.held = held;
+        memory.resumed = wake.resume;
     }
 
     /// The messages no run here has had and no run holds, oldest first, at most
@@ -510,6 +526,28 @@ mod tests {
         assert_eq!(p.own, ["i1"]);
     }
 
+    /// COPL-293: a lane parked for its merge turn left its task unchanged, so Copland's offer of it as
+    /// a continuation gets through once; after that continuation has run, the same offer needs a change.
+    #[test]
+    fn a_merge_continuation_wakes_once_on_an_unchanged_task() {
+        let mut g = WakeGuard::default();
+        let mut p = Plan::default();
+        add_ready(&mut p, &[ready("t1", "T-1", "2026-10-03T09:00:00Z")]);
+        let parked = p.wakes[0].clone();
+        g.remember(&parked, Some("2026-10-03T09:00:00Z".into()), false);
+        assert!(matches!(g.check(&parked), Check::Seen { .. }), "parked: nothing new");
+        let mut offer = Plan::default();
+        add_ready(&mut offer, &[ReadyTask { resume: true, ..ready("t1", "T-1", "2026-10-03T09:00:00Z") }]);
+        let resume = offer.wakes[0].clone();
+        assert_eq!(g.check(&resume), Check::New, "its turn came: through once");
+        g.remember(&resume, Some("2026-10-03T09:00:00Z".into()), false);
+        assert!(matches!(g.check(&resume), Check::Seen { .. }), "ran as a continuation: not again unchanged");
+        /* An inbox wake on the same task takes on the offer's resume. */
+        let mut both = plan(&me(), &[item("i1", Some("t1"), "sam", "2026-01-01T00:00:00.000Z")]);
+        add_ready(&mut both, &[ReadyTask { resume: true, ..ready("t1", "T-1", "2026-10-03T09:00:00Z") }]);
+        assert!(both.wakes.len() == 1 && both.wakes[0].resume);
+    }
+
     #[test]
     fn same_items_and_same_task_do_not_relaunch() {
         let p = plan(&me(), &[item("i1", Some("a"), "sam", "2026-01-01T00:00:00.000Z")]);
@@ -633,6 +671,7 @@ mod tests {
             key: key.into(),
             board_id: "b".into(),
             updated_at: at.into(),
+            resume: false,
         }
     }
 
@@ -646,6 +685,7 @@ mod tests {
             oldest: "2026-10-03T10:00:00Z".into(),
             mentioned: false,
             commented: false,
+            resume: false,
         });
         add_ready(
             &mut p,

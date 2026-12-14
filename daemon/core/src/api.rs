@@ -187,6 +187,10 @@ pub struct ReadyTask {
     pub key: String,
     pub board_id: String,
     pub updated_at: String,
+    /// A merge continuation (COPL-293): queued for its repo's merge lock, its turn has come. Its run
+    /// carries on from its branch and its handoff. False from a server older than that.
+    #[serde(default)]
+    pub resume: bool,
 }
 
 #[derive(Deserialize)]

@@ -72,25 +72,34 @@ export async function getMyWork(env: Env, viewer: Viewer): Promise<Response> {
  * the caller is assigned to is not offered on its own; the story is. When
  * the caller isn't on the story, its daemon won't run that lane, and the
  * task is offered as any other, so it can't get stuck. Tasks under an epic,
- * or with no parent, are offered as ever. The joins narrow it to the
- * caller's todo tasks first, by index, so the rule's reads are asked only
- * of those.
+ * or with no parent, are offered as ever.
+ *
+ * So is a merge continuation (COPL-293): a task, a lane's story most often,
+ * queued for its repo's merge lock whose turn has come (merge_due). It is
+ * in an active stage, nobody is on it (its daemon let the job go when it
+ * queued), and it is offered with `resume`, so whichever of the agent's
+ * boxes is on starts it from its branch and its handoff, after a restart
+ * or a switch of box too. Only the one rule says when: in todo it is
+ * ready, in an active stage only with its turn come.
+ *
+ * The joins narrow it to the caller's open tasks in todo and active stages
+ * first, by index, so the rule's reads are asked only of those.
  */
 export async function getReady(env: Env, viewer: Viewer): Promise<Response> {
   const { results } = await env.DB.prepare(
-    `SELECT t.id, b.key || '-' || t.number AS key, t.board_id, t.updated_at
+    `SELECT t.id, b.key || '-' || t.number AS key, t.board_id, t.updated_at, s.category = 'active' AS resume
        FROM tasks t
        JOIN boards b ON b.id = t.board_id AND b.archived_at IS NULL
        JOIN board_members m ON m.board_id = t.board_id AND m.user_id = ?1
-       JOIN stages s ON s.id = t.stage_id AND s.category = 'todo'
+       JOIN stages s ON s.id = t.stage_id AND s.category IN ('todo', 'active')
       WHERE t.deleted_at IS NULL AND t.completed_at IS NULL
         AND EXISTS (SELECT 1 FROM task_assignees a WHERE a.task_id = t.id AND a.user_id = ?1)
-        AND (${dispositionSql("?1")}) = 'ready'
+        AND (${dispositionSql("?1")}) IN ('ready', 'merge_due')
       ORDER BY t.created_at
       LIMIT 50`,
   )
     .bind(viewer.user.id)
-    .all<{ id: string; key: string; board_id: string; updated_at: string }>();
-  const ready: ReadyTask[] = results.map((r) => ({ id: r.id, key: r.key, boardId: r.board_id, updatedAt: r.updated_at }));
+    .all<{ id: string; key: string; board_id: string; updated_at: string; resume: number }>();
+  const ready: ReadyTask[] = results.map((r) => ({ id: r.id, key: r.key, boardId: r.board_id, updatedAt: r.updated_at, resume: r.resume === 1 }));
   return json({ tasks: ready });
 }
