@@ -21,8 +21,10 @@ of it is in, the daemon runs as an always-on service on every machine.
       that is off, or one that names none, as `host_off`. The agent reads
       its switch on `GET /api/me` (its daemon's `x-copland-host`) and on its
       host report's answer.
-- [ ] Turning a box off asks its running session to hand off, and stops it
-      after 15 minutes (COPL-264).
+- [x] Turning a box off asks its running session to hand off, and stops it
+      after 15 minutes (COPL-264, migration 0047): the heartbeat's news
+      carries Copland's ask once, and past the deadline `GET /api/runs/:id`
+      says `stop`.
 - [ ] The daemon is held while its box is off, and stops a run when told
       (COPL-265).
 - [ ] A task picked up on another box continues from the pushed branch and

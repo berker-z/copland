@@ -598,6 +598,15 @@ export interface Run {
    * from the handoff it wrote on its story. No failure, no strike.
    */
   handedOff: boolean;
+  /**
+   * Its box was turned off while it ran (COPL-264): when it was asked to
+   * hand off at its next clean point, and the time past which its daemon
+   * stops it. Null when nobody asked, or the box came back on.
+   */
+  handoffAskedAt: string | null;
+  stopAt: string | null;
+  /** stopAt has passed with the run still going: its daemon stops it, as interrupted. */
+  stop: boolean;
 }
 
 /** What one run cost, read from its runtime by its launcher (POST /api/runs/:id/finish, COPL-71). */
@@ -648,6 +657,12 @@ export interface Spent {
 export interface RunNews {
   run: { id: string; short: string; kind: RunKind } | null;
   items: RunNewsItem[];
+  /**
+   * Copland's own word, told once (COPL-264): the box this run is on was
+   * turned off, so it hands off at its next clean point, before stopAt,
+   * when its daemon stops it. Null when there is nothing new to tell.
+   */
+  handoff?: { host: string | null; askedAt: string; stopAt: string } | null;
 }
 
 /** One comment that reached the run's principal's inbox on a task the run holds. */

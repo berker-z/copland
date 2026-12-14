@@ -252,12 +252,14 @@ interface RunRow {
   resumed: number | null;
   from_handoff: number | null;
   handed_off: number;
+  handoff_asked_at: string | null;
+  stop_at: string | null;
 }
 
 const RUN_SELECT = `
   SELECT r.id, r.user_id, r.client, r.kind, r.status, r.started_at, r.last_seen_at, r.ended_at, r.reason, r.host, r.account,
          r.input_tokens, r.output_tokens, r.cache_read_tokens, r.cache_write_tokens, r.cost_usd, r.turns, r.duration_ms, r.resumed,
-         r.from_handoff, r.handed_off,
+         r.from_handoff, r.handed_off, r.handoff_asked_at, r.stop_at,
          (SELECT b.key || '-' || t.number FROM tasks t JOIN boards b ON b.id = t.board_id WHERE t.id = r.task_id) AS task,
          (SELECT group_concat(b.key || '-' || t.number)
             FROM task_claims c JOIN tasks t ON t.id = c.task_id JOIN boards b ON b.id = t.board_id
@@ -294,6 +296,9 @@ function toRun(row: RunRow): Run {
             fromHandoff: row.from_handoff === 1,
           },
     handedOff: row.handed_off === 1,
+    handoffAskedAt: row.handoff_asked_at,
+    stopAt: row.stop_at,
+    stop: row.status === "running" && row.stop_at !== null && row.stop_at <= new Date().toISOString(),
   };
 }
 

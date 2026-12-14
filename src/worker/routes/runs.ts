@@ -144,6 +144,8 @@ export async function getCurrentRun(viewer: Viewer): Promise<Response> {
  * one that hears (heard_until set), which the task modal says to whoever
  * comments. A write only then, and when there is something to tell, so the
  * call per tool use is one indexed read. No run: { run: null, items: [] }.
+ * `handoff` is Copland's own word, told once (COPL-264): the run's box was
+ * turned off, so it hands off by `stopAt`, when its daemon stops it.
  */
 export async function postRunNews(env: Env, viewer: Viewer): Promise<Response> {
   const a = viewer.access;
@@ -151,9 +153,20 @@ export async function postRunNews(env: Env, viewer: Viewer): Promise<Response> {
   if (!id) return json({ run: null, items: [] } satisfies RunNews);
   const db = env.DB;
   const run = await db
-    .prepare(`SELECT kind, started_at, heard_until FROM runs WHERE id = ?1 AND user_id = ?2 AND status = 'running'`)
+    .prepare(
+      `SELECT kind, started_at, heard_until, host, handoff_asked_at, stop_at, handoff_told_at
+         FROM runs WHERE id = ?1 AND user_id = ?2 AND status = 'running'`,
+    )
     .bind(id, viewer.user.id)
-    .first<{ kind: RunKind; started_at: string; heard_until: string | null }>();
+    .first<{
+      kind: RunKind;
+      started_at: string;
+      heard_until: string | null;
+      host: string | null;
+      handoff_asked_at: string | null;
+      stop_at: string | null;
+      handoff_told_at: string | null;
+    }>();
   if (!run) return json({ run: null, items: [] } satisfies RunNews);
   const since = run.heard_until ?? run.started_at;
   const { results } = await db
@@ -179,7 +192,16 @@ export async function postRunNews(env: Env, viewer: Viewer): Promise<Response> {
       .bind(id, until)
       .run();
   }
-  return json({ run: { id, short: shortRunId(id), kind: run.kind }, items: results } satisfies RunNews);
+  /* Its box went off (COPL-264): told once, and only while the ask stands. */
+  let handoff: RunNews["handoff"] = null;
+  if (run.handoff_asked_at && run.stop_at && !run.handoff_told_at) {
+    const told = await db
+      .prepare(`UPDATE runs SET handoff_told_at = ?3 WHERE id = ?1 AND handoff_asked_at = ?2 AND handoff_told_at IS NULL`)
+      .bind(id, run.handoff_asked_at, nowIso())
+      .run();
+    if (told.meta.changes) handoff = { host: run.host, askedAt: run.handoff_asked_at, stopAt: run.stop_at };
+  }
+  return json({ run: { id, short: shortRunId(id), kind: run.kind }, items: results, handoff } satisfies RunNews);
 }
 
 /**
