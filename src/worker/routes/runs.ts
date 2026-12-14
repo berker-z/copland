@@ -108,6 +108,7 @@ import { badRequest, conflict, forbidden, json, notFound, nowIso, readJson } fro
 import { claimedBy, deathOf, putBack } from "../deadRuns";
 import type { Changes } from "../live";
 import { boardAudience, bumped, bumpStatement, taskChange, versionOf } from "../repo/boards";
+import { releaseRunLocks } from "./mergeLock";
 import { claimUntil, correctSweptStatement, finishRunStatements, findRun, interactiveRun, LIVE_CLAIM, recordUsageStatement } from "../repo/runs";
 import { bottomRank, eventStatement, findTask, listStages } from "../repo/tasks";
 import { enterRun, mint, RUN_PREFIX } from "../tokens";
@@ -333,6 +334,8 @@ export async function postRunFinish(request: Request, env: Env, viewer: Viewer, 
     changes.board(await boardAudience(db, b), await taskChange(db, b, versionOf(versions[i]), tasks));
   }
   if (usage) await recordUsage(db, id, usage, changes);
+  /* A merge lock it held goes with it, and the next in line hears its turn has come (COPL-230). */
+  if (ended.meta.changes) await releaseRunLocks(db, changes, id);
   if (viewer.agent) changes.notify([personOf(viewer)], "agents");
   const { userId: _userId, ...run } = await ownRun(db, viewer, id);
   return json(run);

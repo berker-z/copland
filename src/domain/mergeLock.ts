@@ -1,0 +1,105 @@
+/* ============================================================================
+   One merge at a time per repo (COPL-230; board doc orchestration, section 4).
+   ----------------------------------------------------------------------------
+   A run takes its repo's merge lock before it brings in main and merges, and
+   lets go when its merges are in. A run that can't have it is queued, first
+   come first served, by the task it named (a lane's story, or a lone task),
+   so the queue outlives the session that joined it: a queued lane hands off
+   and its daemon starts the next session when its turn comes.
+
+   Pure rules here; the table is migrations/0045_merge_turns.sql and the
+   routes are worker/routes/mergeLock.ts.
+   ========================================================================== */
+
+/** How long a run may hold the lock: past this, the next in line may have it. */
+export const MERGE_LOCK_MAX_MS = 30 * 60 * 1000;
+
+/** How long the first in line has to take the lock once it is free: past this, it loses its place. */
+export const MERGE_TURN_MS = 15 * 60 * 1000;
+
+/** One task's place on a repo's lock, as stored, with whether its run is live. */
+export interface MergeTurnRow {
+  taskId: string;
+  userId: string;
+  /** The run holding it; null while queued. */
+  runId: string | null;
+  queuedAt: string;
+  heldSince: string | null;
+  /** When the lock was free with it first in line, so its turn had come. */
+  turnSince: string | null;
+  /** Its run is running and heard from within its lease. Only matters while it holds. */
+  runLive: boolean;
+}
+
+/** A repo's lock after the dead and the late are dropped: who holds it, and who waits, in order. */
+export interface MergeLine {
+  holder: MergeTurnRow | null;
+  queue: MergeTurnRow[];
+  /** The tasks whose place is gone: a holder whose run died or held too long, or a turn not taken in time. */
+  dropped: string[];
+}
+
+/**
+ * Who holds a repo's lock and who waits, at `now`. A holder goes when its run
+ * isn't live (the lock expires with the run's lease) or it has held past
+ * MERGE_LOCK_MAX_MS; a waiting task goes when its turn came more than
+ * MERGE_TURN_MS ago and it never took the lock.
+ */
+export function mergeLine(rows: readonly MergeTurnRow[], now: number): MergeLine {
+  const dropped: string[] = [];
+  let holder: MergeTurnRow | null = null;
+  const queue: MergeTurnRow[] = [];
+  for (const row of rows) {
+    if (row.heldSince !== null) {
+      if (!row.runLive || now - Date.parse(row.heldSince) > MERGE_LOCK_MAX_MS) dropped.push(row.taskId);
+      else holder = row;
+    } else if (row.turnSince !== null && now - Date.parse(row.turnSince) > MERGE_TURN_MS) {
+      dropped.push(row.taskId);
+    } else {
+      queue.push(row);
+    }
+  }
+  queue.sort((a, b) => a.queuedAt.localeCompare(b.queuedAt) || a.taskId.localeCompare(b.taskId));
+  return { holder, queue, dropped };
+}
+
+/** Whether `taskId` may take the lock now: nobody holds it, and nobody is ahead of it in line. */
+export function mayTake(line: MergeLine, taskId: string): boolean {
+  if (line.holder) return line.holder.taskId === taskId;
+  return line.queue.length === 0 || line.queue[0].taskId === taskId;
+}
+
+/** The task whose turn has just come and hasn't been told yet: first in line with the lock free. */
+export function turnDue(line: MergeLine): MergeTurnRow | null {
+  if (line.holder || line.queue.length === 0) return null;
+  return line.queue[0].turnSince === null ? line.queue[0] : null;
+}
+
+/** One place on a repo's lock, as the API says it. */
+export interface MergePlace {
+  /** The task's key, e.g. COPL-12. */
+  key: string;
+  /** Who took it or joined the queue: an agent's handle, e.g. sam/dev. */
+  handle: string;
+  /** When it took the lock, for the holder; when it joined the queue, for the rest. */
+  since: string;
+  /** For a waiting task: its turn has come (the lock is free and it is first), since then. */
+  turnSince?: string;
+}
+
+/** A repo's merge lock: who holds it and who waits, in order. */
+export interface MergeLock {
+  repo: string;
+  holder: MergePlace | null;
+  queue: MergePlace[];
+}
+
+/** What taking the lock answered (POST /api/tasks/:id/merge-lock). */
+export interface MergeTake {
+  repo: string;
+  /** The caller holds it now. */
+  held: boolean;
+  /** Its place in the queue, 1 for next; 0 while it holds. */
+  position: number;
+  lock: MergeLock;
+}

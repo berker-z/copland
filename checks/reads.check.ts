@@ -30,6 +30,7 @@ import type { Viewer } from "../src/domain/types.ts";
 const { getBoard, getBoardChanges, getBoardShell, getBoards, getClosed } = await import("../src/worker/routes/boards.ts");
 const { getDependents, getTask, patchTask } = await import("../src/worker/routes/tasks.ts");
 const { getBoardOverlap, putTaskFiles } = await import("../src/worker/routes/files.ts");
+const { getMergeLock } = await import("../src/worker/routes/mergeLock.ts");
 const { Changes } = await import("../src/worker/live.ts");
 const { planBoard } = await import("../src/domain/live.ts");
 const { getInbox } = await import("../src/worker/routes/inbox.ts");
@@ -514,6 +515,7 @@ const ROUTES: Record<string, (env: Env, seeded: Seeded, skip: () => void) => Pro
   "GET /api/boards/:id/closed": (env) => getClosed(env, sam, "big", new URL("http://x/api/boards/big/closed")),
   "GET /api/tasks/:id": (env, { live }) => getTask(env, sam, live),
   "GET /api/tasks/:id/dependents": (env, { live }) => getDependents(env, dev, live),
+  "GET /api/tasks/:id/merge-lock": (env, { live }) => getMergeLock(env, sam, live),
   "GET /api/inbox": (env) => getInbox(env, sam, new URL("http://x/api/inbox")),
   "GET /api/wired": (env) => getWired(env, sam),
   "GET /api/tasks/ready": (env) => getReady(env, dev),

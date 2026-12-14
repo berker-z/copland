@@ -299,6 +299,40 @@ pub struct Comment {
     pub created_at: String,
 }
 
+/// One place on a repo's merge lock (COPL-230): a task holding it or waiting for it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergePlace {
+    pub key: String,
+    pub handle: String,
+    pub since: String,
+    /// For a waiting task: its turn has come (the lock is free and it is first), since then.
+    #[serde(default)]
+    pub turn_since: Option<String>,
+}
+
+/// A repo's merge lock: who holds it and who waits, in order (COPL-230).
+#[derive(Debug, Clone, Deserialize)]
+pub struct MergeLock {
+    pub repo: String,
+    pub holder: Option<MergePlace>,
+    #[serde(default)]
+    pub queue: Vec<MergePlace>,
+}
+
+impl MergeLock {
+    /// Whether `key` waits here with its turn not yet come: someone holds the lock, or is ahead of it.
+    pub fn waits(&self, key: &str) -> bool {
+        let at = self.queue.iter().position(|p| p.key.eq_ignore_ascii_case(key));
+        matches!(at, Some(i) if i > 0 || self.holder.is_some())
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct MergeLocks {
+    locks: Vec<MergeLock>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Run {
@@ -1014,6 +1048,14 @@ impl Api {
     pub async fn comments(&self, cred: &Secret, task_id: &str) -> ApiResult<Vec<Comment>> {
         self.send(self.http.get(self.url(&format!("/api/tasks/{task_id}/comments"))), cred)
             .await
+    }
+
+    /// The merge locks of a task's board's repos that anyone holds or waits for (COPL-230).
+    pub async fn merge_locks(&self, cred: &Secret, task_id: &str) -> ApiResult<Vec<MergeLock>> {
+        let read: MergeLocks = self
+            .send(self.http.get(self.url(&format!("/api/tasks/{task_id}/merge-lock"))), cred)
+            .await?;
+        Ok(read.locks)
     }
 
     /// Read the run. Called with the run's secret, it is also the run's keepalive.

@@ -102,6 +102,7 @@ import { deleteOwnToken, deleteToken, getTokens, postToken, SELF_REVOKE_PATH } f
 import { handleIntegration, isIntegrationPath } from "./integrations";
 import { getTaskDrift, postRevalidate } from "./drift";
 import { getBoardOverlap, getTaskOverlap, putTaskFiles } from "./routes/files";
+import { deleteMergeLock, getMergeLock, postMergeLock } from "./routes/mergeLock";
 import { asAccess, bearerFrom, requireWriteScope, touchStatements } from "./tokens";
 import { getMarketExtras } from "./routes/markets";
 import { deleteNote, getNotes, patchNote, postNote } from "./routes/notes";
@@ -360,6 +361,12 @@ const api = new Router<Ctx>()
     putTaskFiles(request, env, viewer, id, changes),
   )
   .on("GET", "/api/tasks/:id/overlap", ({ env, viewer }, { id }) => getTaskOverlap(env, viewer, id))
+  /* The merge lock (routes/mergeLock.ts, COPL-230): one merge at a time per repo, queued by task. */
+  .on("POST", "/api/tasks/:id/merge-lock", ({ request, env, viewer, changes }, { id }) => postMergeLock(request, env, viewer, id, changes))
+  .on("DELETE", "/api/tasks/:id/merge-lock", ({ request, env, viewer, changes }, { id }) =>
+    deleteMergeLock(request, env, viewer, id, changes),
+  )
+  .on("GET", "/api/tasks/:id/merge-lock", ({ env, viewer }, { id }) => getMergeLock(env, viewer, id))
 
   .on("POST", "/api/boards/:id/stages", ({ request, env, viewer, changes }, { id }) =>
     postStage(request, env, viewer, id, changes),

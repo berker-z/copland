@@ -183,6 +183,9 @@ pub struct AgentLoop {
     runtimes: Option<(Vec<RuntimeCapability>, tokio::time::Instant)>,
     /// The host report as it stands; the reporter (`report_host`) sends it when it changes.
     report: watch::Sender<Option<HostReport>>,
+    /// Counts the board changes (and reconnects) the live socket hears, for a run waiting on one:
+    /// a lane waiting for its merge turn (COPL-230).
+    boards_heard: watch::Sender<u64>,
     /// The daemon's seats on each runtime account, shared by every agent's loop (COPL-232).
     accounts: Accounts,
     /// The agent's runtime account, read again every poll.
@@ -407,6 +410,7 @@ impl AgentLoop {
             is_agent: false,
             runtimes: None,
             report: watch::channel(None).0,
+            boards_heard: watch::channel(0).0,
         })
     }
 
@@ -441,6 +445,7 @@ impl AgentLoop {
             host: self.host.clone(),
             account: self.account.shared.clone(),
             account_cap: self.accounts.cap(),
+            boards_heard: self.boards_heard.subscribe(),
         }
     }
 
@@ -695,6 +700,7 @@ impl AgentLoop {
         let (base, token, host) = (self.agent.url.clone(), self.agent.token.clone(), self.host.clone());
         let (state, slot) = (self.state.clone(), self.slot);
         let heard = wakes.clone();
+        let boards = self.boards_heard.clone();
         let task = tokio::spawn(
             async move {
                 live::listen(
@@ -712,9 +718,14 @@ impl AgentLoop {
                             _ => false,
                         });
                     },
-                    move |h| match h {
-                        Heard::Resync => heard.heard(true, false),
-                        Heard::Topics(burst) => heard.heard(burst.contains("inbox"), burst.contains("board")),
+                    move |h| {
+                        if matches!(&h, Heard::Resync) || matches!(&h, Heard::Topics(burst) if burst.contains("board")) {
+                            boards.send_modify(|n| *n = n.wrapping_add(1));
+                        }
+                        match h {
+                            Heard::Resync => heard.heard(true, false),
+                            Heard::Topics(burst) => heard.heard(burst.contains("inbox"), burst.contains("board")),
+                        }
                     },
                 )
                 .await
@@ -1581,6 +1592,14 @@ pub fn lane_unfinished<'a>(
         .map(|(t, _)| *t)
 }
 
+/// How often a task waiting for its merge turn reads the lock without a board change to wake it
+/// (COPL-230): the socket may have dropped one.
+const MERGE_RECHECK: Duration = if cfg!(test) {
+    Duration::from_millis(50)
+} else {
+    Duration::from_secs(5 * 60)
+};
+
 /// How many handoffs in a row a lane may make with no task of its story closed between them
 /// (COPL-245): past that, it is going round in circles, and the next is treated as unfinished.
 pub const HANDOFFS_MAX: u32 = 5;
@@ -1751,6 +1770,8 @@ struct RunCtx {
     /// daemon's cap on it (COPL-234).
     account: Option<String>,
     account_cap: usize,
+    /// Bumped by each board change the live socket hears (`AgentLoop::boards_heard`).
+    boards_heard: watch::Receiver<u64>,
 }
 
 /// What Copland said when it refused a run for its account being full: its own words.
@@ -1821,7 +1842,13 @@ impl RunCtx {
         loop {
             match self.session(me, wake, &mut lanes).await {
                 Session::Over(done) => return done,
-                Session::HandedOff(next) => wake = next,
+                Session::HandedOff(next) => {
+                    if !self.merge_turn(&next).await {
+                        /* Shutting down while it waits: nothing to remember, the next start finds it again. */
+                        return Done::ran(next, None, false);
+                    }
+                    wake = next;
+                }
             }
         }
     }
@@ -1901,10 +1928,11 @@ impl RunCtx {
         } else {
             None
         };
-        /* A lane (COPL-245): where its story stood, to tell a handoff from an ending; after one, the
-        next session carries on from the story's own handoff. */
+        /* A lane (COPL-245), or a lone coding task (COPL-230: one queued for its merge turn hands off):
+        where its task stood, to tell a handoff from an ending; after one, the next session carries on
+        from the task's own handoff. */
         let mut story_before = None;
-        if let Some(ws) = workspace.as_mut().filter(|ws| ws.lane && brief == Brief::Work) {
+        if let Some(ws) = workspace.as_mut().filter(|ws| !ws.read_only && brief == Brief::Work) {
             let now = self.story_now(&wake.task_id).await;
             if lanes.continuing {
                 ws.handoff = Some(chain::Handoff {
@@ -2044,6 +2072,42 @@ impl RunCtx {
             runtime,
             ..Done::ran(wake, updated, false)
         })
+    }
+
+    /// After a handoff, before the next session (COPL-230): while the task waits in a merge lock's
+    /// queue with its turn not yet come, wait, waking on each board change the live socket hears
+    /// (its turn coming is one, on the task) and every `MERGE_RECHECK` without one. The runtime isn't
+    /// running meanwhile. False when the daemon is shutting down.
+    async fn merge_turn(&self, wake: &Wake) -> bool {
+        let mut heard = self.boards_heard.clone();
+        let mut shutdown = self.shutdown.clone();
+        let mut said = false;
+        loop {
+            let locks = match self.api.merge_locks(&self.agent.token, &wake.task_id).await {
+                Ok(locks) => locks,
+                Err(e) => {
+                    tracing::debug!(task = %wake.task_key, "reading its merge locks: {e}");
+                    Vec::new()
+                }
+            };
+            let Some(lock) = locks.iter().find(|l| l.waits(&wake.task_key)) else {
+                if said {
+                    tracing::info!(task = %wake.task_key, "its merge turn has come; carrying on");
+                }
+                return true;
+            };
+            if !said {
+                let holder = lock.holder.as_ref().map_or("nobody yet".to_string(), |h| format!("{} ({})", h.key, h.handle));
+                tracing::info!(task = %wake.task_key, repo = %lock.repo, "waiting for its merge turn: {holder} holds the lock");
+                said = true;
+            }
+            heard.borrow_and_update();
+            tokio::select! {
+                _ = heard.changed() => {}
+                _ = tokio::time::sleep(MERGE_RECHECK) => {}
+                _ = shutdown.wait_for(|s| *s) => return false,
+            }
+        }
     }
 
     /// Where a lane's story stands (COPL-245): its leaf tasks done, whether it is open, and its
@@ -2768,6 +2832,8 @@ mod tests {
         handoffs: std::sync::atomic::AtomicU32,
         /// Its newest handoff never changes, as if a run handed off without writing one.
         same_note: AtomicBool,
+        /// How many reads of its merge locks say it waits behind another task (COPL-230).
+        merge_waits: std::sync::atomic::AtomicU32,
     }
 
     impl Fake {
@@ -2889,6 +2955,19 @@ mod tests {
                         200,
                         format!(r#"{{"id":"run-1","short":"run1","status":"running","claims":[],"handedOff":{handed}}}"#),
                     )
+                }
+                "GET /api/tasks/t1/merge-lock" => {
+                    let waits = self.count("GET /api/tasks/t1/merge-lock") as u32 <= self.merge_waits.load(Ordering::SeqCst);
+                    let locks = if waits {
+                        serde_json::json!([{
+                            "repo": "o/r",
+                            "holder": { "key": "COPL-9", "handle": "me/other", "since": "2026-12-14T00:00:00Z" },
+                            "queue": [{ "key": "COPL-1", "handle": "me/dev", "since": "2026-12-14T00:01:00Z" }],
+                        }])
+                    } else {
+                        serde_json::json!([])
+                    };
+                    (200, serde_json::json!({ "locks": locks }).to_string())
                 }
                 "GET /api/tasks/t1/comments" => {
                     /* A new handoff each time it is read, unless it never changes. */
@@ -3151,6 +3230,11 @@ mod tests {
     /// each prompt in the worktree. The finishes that landed, the prompts, and the agent's last
     /// run. None when the sandbox can't run here.
     async fn lane_with_handoffs(name: &str, handoffs: u32, same_note: bool) -> Option<(Arc<Fake>, String, crate::state::RunSummary)> {
+        lane_waiting(name, handoffs, same_note, 0).await
+    }
+
+    /// `lane_with_handoffs`, its first `merge_waits` reads of its merge locks saying it waits.
+    async fn lane_waiting(name: &str, handoffs: u32, same_note: bool, merge_waits: u32) -> Option<(Arc<Fake>, String, crate::state::RunSummary)> {
         let root = std::env::temp_dir().join(format!("copland-handoff-{name}-{}", std::process::id()));
         let remote = bare_remote(&root);
         let fake = Arc::new(Fake::default());
@@ -3158,6 +3242,7 @@ mod tests {
         fake.story.store(true, Ordering::SeqCst);
         fake.handoffs.store(handoffs, Ordering::SeqCst);
         fake.same_note.store(same_note, Ordering::SeqCst);
+        fake.merge_waits.store(merge_waits, Ordering::SeqCst);
         let script = ["sh", "-c", "printf '%s\\n=====\\n' \"$1\" >> prompts.log", "sh", "{prompt}"];
         let mut a = agent(&["true"], Some(&script));
         a.code_dir = root.join("code");
@@ -3203,10 +3288,45 @@ mod tests {
         assert!(finishes.iter().all(|f| f["status"] == "completed"), "{finishes:?}");
         let prompts: Vec<&str> = prompts.split("=====\n").filter(|p| !p.is_empty()).collect();
         assert_eq!(prompts.len(), 2, "{prompts:?}");
-        assert!(!prompts[0].contains("mid-lane"), "{}", prompts[0]);
-        assert!(prompts[1].contains("You are continuing COPL-1 mid-lane, in a fresh session"), "{}", prompts[1]);
+        assert!(!prompts[0].contains("You are continuing"), "{}", prompts[0]);
+        assert!(prompts[1].contains("You are continuing COPL-1 in a fresh session"), "{}", prompts[1]);
         assert!(prompts[1].contains("\n> ## Handoff\n> note "), "{}", prompts[1]);
         assert!(!last.failed && last.outcome == "completed", "{last:?}");
+    }
+
+    /// COPL-230: after a handoff, the next session waits while its story waits for its merge turn,
+    /// and starts once the turn has come.
+    #[tokio::test]
+    async fn a_handoff_waits_for_its_merge_turn() {
+        let Some((fake, prompts, last)) = lane_waiting("merge-turn", 1, false, 3).await else {
+            return;
+        };
+        assert_eq!(fake.count("POST /api/runs"), 2, "two sessions");
+        assert_eq!(fake.count("GET /api/tasks/t1/merge-lock"), 4, "three reads waiting, one with its turn come");
+        assert_eq!(prompts.split("=====\n").filter(|p| !p.is_empty()).count(), 2);
+        assert!(!last.failed, "{last:?}");
+    }
+
+    /// Whose turn it is (COPL-230): a task waits behind a holder, or behind another task ahead of it
+    /// with the lock free; first in line with the lock free, or not in line at all, it doesn't.
+    #[test]
+    fn a_task_waits_for_its_merge_turn_only_behind_someone() {
+        let place = |key: &str| crate::api::MergePlace {
+            key: key.into(),
+            handle: "me/dev".into(),
+            since: "2026-12-14T00:00:00Z".into(),
+            turn_since: None,
+        };
+        let lock = |holder: Option<&str>, queue: &[&str]| crate::api::MergeLock {
+            repo: "o/r".into(),
+            holder: holder.map(place),
+            queue: queue.iter().map(|k| place(k)).collect(),
+        };
+        assert!(lock(Some("COPL-9"), &["COPL-1"]).waits("copl-1"));
+        assert!(lock(None, &["COPL-2", "COPL-1"]).waits("COPL-1"));
+        assert!(!lock(None, &["COPL-1", "COPL-2"]).waits("COPL-1"));
+        assert!(!lock(Some("COPL-1"), &["COPL-2"]).waits("COPL-1"), "it holds it");
+        assert!(!lock(Some("COPL-9"), &[]).waits("COPL-1"), "not in line");
     }
 
     /// COPL-245: a handoff that wrote no new note on the story is treated as unfinished: no fresh

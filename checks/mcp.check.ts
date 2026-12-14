@@ -214,6 +214,18 @@ t(
     /review_first on a task in the stack[^.]*end the lane there/.test(stacks) &&
     stacks.includes("git push origin HEAD:main"),
 );
+/* The merge lock (COPL-230): taken before main comes in, released after, a queue waited out by handing off. */
+const merging = para("Merging");
+t(
+  "the guide's Merging section says when to take the merge lock and how to wait for it",
+  merging.includes("take the repo's merge lock with merge_lock") &&
+    /a lane by its story, a lone task by itself/.test(merging) &&
+    /release it at once/.test(merging) &&
+    /queued for the merge[^.]*finish_run \{ status: completed, handoff: true \}/.test(merging) &&
+    /within 15 minutes/.test(merging) &&
+    /take the repo's merge lock \(merge_lock, see Merging\) and hold it through \(4\)/.test(para("Code")) &&
+    /under the merge lock/.test(stacks),
+);
 t(
   "the guide's Leading section puts what a child has to act on in that child's brief",
   /What you learn that a child has to act on goes into that child's brief[^.]*not only in the parent's thread/.test(leading),

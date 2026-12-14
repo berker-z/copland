@@ -24,7 +24,7 @@ import { Avatar, peopleFirst } from "@/ui/Avatar";
 import { spentLine, tokenBreakdown } from "@/domain/runs";
 import { LEVELS, PRIORITIES, type BoardDetail, type Spent, type Task } from "@/domain/types";
 import { taskPath } from "@/domain/tasks";
-import { useTaskOverlap } from "@/lib/queries";
+import { useTaskMerge, useTaskOverlap } from "@/lib/queries";
 import { useDeleteTask, useUpdateTask, type TaskPatch } from "@/lib/tasks";
 import { Checkbox } from "@/ui/Checkbox";
 import { DeleteButton } from "@/ui/DeleteButton";
@@ -37,6 +37,7 @@ import { DateFields } from "./DateFields";
 import { LabelPicker } from "./LabelPicker";
 import { TaskActivity } from "./TaskActivity";
 import { CodeList } from "./TaskCode";
+import { MergeLines } from "./TaskMerge";
 import { OverlapList } from "./TaskOverlap";
 
 const field = "max-w-full bg-raised border border-faint px-2 py-1.5 text-ink placeholder:text-faint focus:outline-none focus:border-accent disabled:opacity-60";
@@ -69,6 +70,7 @@ export function TaskModal({ detail, taskId, onClose, onEdit }: TaskModalProps) {
   useReadOnOpen(taskId);
   /* Only where there is code: the daemon reports a task's changed files on a board with a repo. */
   const overlap = useTaskOverlap(detail.board.id, taskId, detail.repos.length > 0).data;
+  const merge = useTaskMerge(detail.board.id, taskId, detail.repos.length > 0).data;
   const canEdit = detail.board.role !== "viewer";
   const [mode, setMode] = useState<"view" | "edit">("view");
   const editMode = canEdit && mode === "edit";
@@ -201,6 +203,8 @@ export function TaskModal({ detail, taskId, onClose, onEdit }: TaskModalProps) {
           <OverlapList data={overlap} />
         </Row>
       )}
+
+      {merge && <MergeLines locks={merge.locks} own={[task.key, ...(task.parentId ? [detail.tasks.find((t) => t.id === task.parentId)?.key ?? ""] : [])]} row={(children) => <Row label="merge" text>{children}</Row>} />}
 
       <Row label="files">
         <Attachments items={task.attachments} canEdit={canEdit} {...files} />

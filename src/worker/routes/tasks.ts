@@ -429,7 +429,7 @@ export async function taskFor(env: Env, viewer: Viewer, id: string, role: "viewe
 const TASK_KEY = /^([A-Za-z][A-Za-z0-9]{1,5})-(\d{1,9})$/;
 
 /** A task's id from its id or its key. */
-async function taskIdOf(env: Env, ref: string): Promise<string> {
+export async function taskIdOf(env: Env, ref: string): Promise<string> {
   const key = TASK_KEY.exec(ref);
   if (!key) return ref;
   const row = await env.DB.prepare(

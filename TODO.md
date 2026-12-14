@@ -726,6 +726,25 @@ docs/DESIGN.md under Touch.
       stranded-work sweep returns it to todo within the hour instead, with
       no strike counted. Putting it back at once would need a route to fail
       a finished run
+- One merge at a time per repo (COPL-230, migration 0045,
+  `src/worker/routes/mergeLock.ts`, `src/domain/mergeLock.ts`): a run takes
+  its repo's merge lock by the task it holds (a lane by its story) before
+  it brings main in, and releases it once merged; the rest queue first come
+  first served, a place being the task's so it outlives the run. A holder
+  goes with its run's lease, its finish, or 30 minutes held; a turn not
+  taken in 15 goes too. The next in line hears its turn as a board change.
+  MCP `merge_lock` (take, release, show), the guide's Merging paragraph,
+  the task modal's merge row, places on other boards shown as "another
+  board". A queued supervised run hands off; the daemon waits for its turn
+  between sessions (on board events, rechecking every 5 minutes), and lone
+  coding tasks can hand off too now. Pinned by `checks/mergeLock.check.ts`
+  and the daemon's tests
+- [ ] A task waiting for its merge turn keeps its daemon slot and account
+      seat while it waits, though its runtime isn't running. Fine while
+      queues are short; give the seat back if they aren't
+- [ ] A daemon restarted while a task waits for its merge turn forgets it:
+      the task sits in doing until its place is dropped (its turn not taken
+      in 15 minutes), then the stranded sweep puts it back in todo
 - Messages in the browser (COPL-108, for COPL-44): one line to message an
   agent on its settings page (saying it waits for the next run while one is
   going), a nudge in the task modal's header for your own agents on the

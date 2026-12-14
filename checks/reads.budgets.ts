@@ -39,6 +39,9 @@ export const BUDGETS: Record<string, Budget> = {
   /* The open tasks waiting on one (COPL-212), for the daemon's chains: it
      read GET /api/boards/:id for them before. */
   "GET /api/tasks/:id/dependents": { rows: 35, flat: true },
+  /* A task modal's merge locks (COPL-230), refetched with its board: the
+     task, its board, and the repos with a place on a lock, none in the seed. */
+  "GET /api/tasks/:id/merge-lock": { rows: 28, flat: true },
   "GET /api/inbox": { rows: 241, flat: true },
   /* Where each agent runs (COPL-183, for the box): its reported hosts, one
      read over the owner's agents; 139 before. The boards' stages read once

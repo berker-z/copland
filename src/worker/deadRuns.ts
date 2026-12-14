@@ -53,6 +53,7 @@ import { agentContext } from "./repo/agents";
 import { findTask, listStages } from "./repo/tasks";
 import { findUserById, rowToUser } from "./repo/users";
 import { postComment } from "./routes/comments";
+import { releaseRunLocks } from "./routes/mergeLock";
 import { patchTask } from "./routes/tasks";
 import { asVia } from "./tokens";
 
@@ -96,7 +97,8 @@ const STRANDED_BATCH = 20;
  * Stranded means: open, in an active stage, assigned to an agent and to no
  * person (a person's task in progress needs no claim, and is theirs to
  * move), unchanged for STRANDED_MS, no claim on it live or lapsed within
- * that time, and no child in an active or blocked stage (a parent that is
+ * that time, no place on a merge lock (a queued lane waits for its turn
+ * with no run, COPL-230), and no child in an active or blocked stage (a parent that is
  * active because its children are follows them, see followChildren). Each
  * goes to the board's first todo stage as its agent's change, signed in the
  * history, with a comment saying why. Run from the cron on the hour.
@@ -115,6 +117,7 @@ export async function sweepStranded(env: Env, changes: Changes, now = new Date()
           AND EXISTS (SELECT 1 FROM task_assignees a JOIN users u ON u.id = a.user_id WHERE a.task_id = t.id AND u.kind = 'agent')
           AND NOT EXISTS (SELECT 1 FROM task_assignees a JOIN users u ON u.id = a.user_id WHERE a.task_id = t.id AND u.kind = 'person')
           AND NOT EXISTS (SELECT 1 FROM task_claims c WHERE c.task_id = t.id AND c.claimed_until > ?1)
+          AND NOT EXISTS (SELECT 1 FROM merge_turns m WHERE m.task_id = t.id)
           AND NOT EXISTS (SELECT 1 FROM tasks k JOIN stages ks ON ks.id = k.stage_id
                            WHERE k.parent_id = t.id AND k.deleted_at IS NULL AND ks.category IN ('active', 'blocked'))
         LIMIT ?2`,
@@ -269,6 +272,7 @@ export async function sweepStaleRuns(env: Env, ctx: ExecutionContext): Promise<v
     if (!ended.meta.changes) continue;
     try {
       await putBack(env, { id: r.id, userId: r.user_id }, "stale", tasks, changes);
+      await releaseRunLocks(db, changes, r.id);
     } catch (error) {
       console.warn(`putting back what run ${shortRunId(r.id)} held`, error);
     }

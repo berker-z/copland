@@ -178,7 +178,7 @@ fn carried_on(task_key: &str, handoff: Option<&crate::chain::Handoff>) -> String
     let from = &h.from;
     if from.eq_ignore_ascii_case(task_key) {
         let mut out = format!(
-            " You are continuing {task_key} mid-lane, in a fresh session: an earlier session of this lane handed off, in this worktree as it left it."
+            " You are continuing {task_key} in a fresh session: an earlier session of it handed off, in this worktree as it left it."
         );
         match &h.text {
             Some(text) => {
@@ -258,7 +258,8 @@ pub fn prompt(
                 only = only(task_key),
             ),
             Some(ws) => format!(
-                "You are @{handle} working on {task_key}, in a git worktree of {repo} on the branch {branch} (from {target} at {base}).{chain} Read it with get_task, and work as the copland guide says, including its Code section on finishing coding work.{integrate} When you stop, leave the task in the right stage. {TURN} {only}",
+                "You are @{handle} working on {task_key}, in a git worktree of {repo} on the branch {branch} (from {target} at {base}).{chain}{handoff} Read it with get_task, and work as the copland guide says, including its Code section on finishing coding work.{integrate} When you stop, leave the task in the right stage. {TURN} {only}",
+                handoff = carried_on(task_key, ws.handoff.as_ref()),
                 chain = match &ws.after {
                     /* COPL-189: carried on from the task before it, which is not this one. */
                     Some(after) => format!(

@@ -81,6 +81,7 @@ export const ROUTE_COVERAGE: Record<string, Coverage> = {
       "drift",
       "overlap",
       "revalidate",
+      "merge_lock",
       "my_work",
       "create_label",
       "update_label",
@@ -109,11 +110,15 @@ export const ROUTE_COVERAGE: Record<string, Coverage> = {
       "drift",
       "overlap",
       "revalidate",
+      "merge_lock",
     ],
   },
   "GET /api/tasks/:id/drift": { tools: ["drift"] },
   "GET /api/tasks/:id/overlap": { tools: ["overlap"] },
   "POST /api/tasks/:id/revalidate": { tools: ["revalidate"] },
+  "POST /api/tasks/:id/merge-lock": { tools: ["merge_lock"] },
+  "DELETE /api/tasks/:id/merge-lock": { tools: ["merge_lock"] },
+  "GET /api/tasks/:id/merge-lock": { tools: ["merge_lock"] },
   "GET /api/tasks/ready": { skip: "not yet: what the caller can start now (todo, dependencies closed, unclaimed); the daemon pulls it, an assistant asks my_work" },
   "GET /api/tasks/mine": { tools: ["my_work"] },
   "GET /api/tasks/:id/dependents": {
@@ -126,7 +131,7 @@ export const ROUTE_COVERAGE: Record<string, Coverage> = {
   "GET /api/messages/recipients": { skip: "browser: the nudge pane's list; an agent messages only its owner, and send_message names whom" },
   "PUT /api/hosts/self": { skip: "private: an agent's daemon reports the machine it runs on; an assistant has no host of its own to report, and whoami shows the run's" },
   "GET /api/tasks/:id": {
-    tools: ["get_task", "create_task", "update_task", "move_task", "claim_task", "release_task", "comment_on_task", "delete_task", "drift", "overlap", "revalidate"],
+    tools: ["get_task", "create_task", "update_task", "move_task", "claim_task", "release_task", "comment_on_task", "delete_task", "drift", "overlap", "revalidate", "merge_lock"],
   },
   "POST /api/boards/:id/tasks": { tools: ["create_task"] },
   /* create_task sets dependencies with a second write: creation takes none. */

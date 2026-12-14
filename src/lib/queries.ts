@@ -6,6 +6,7 @@
 
 import { useMemo, useState } from "react";
 import { useInfiniteQuery, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { MergeLock } from "@/domain/mergeLock";
 import type { BoardOverlapRead, TaskOverlapRead } from "@/domain/overlap";
 import type { MarketExtras, Note } from "@/domain/panes";
 import type { Settings, VaultEntry } from "@/domain/settings";
@@ -39,6 +40,8 @@ export const KEYS = {
   board: (id: string) => ["board", id],
   /* Under its board's key: the report route notifies the board, and a task closing changes who overlaps. */
   taskOverlap: (boardId: string, taskId: string) => ["board", boardId, "overlap", taskId],
+  /* The same: taking, queueing and letting go of the lock each announce the tasks on the board (COPL-230). */
+  taskMerge: (boardId: string, taskId: string) => ["board", boardId, "merge", taskId],
   /* Also under its board's key, so whatever refetches the board refetches these with it. */
   boardClosed: (id: string) => ["board", id, "closed"],
   boardShell: (id: string) => ["board", id, "shell"],
@@ -214,6 +217,15 @@ export const useTaskOverlap = (boardId: string, taskId: string, enabled: boolean
   useQuery({
     queryKey: KEYS.taskOverlap(boardId, taskId),
     queryFn: () => api<TaskOverlapRead>(`/tasks/${taskId}/overlap`),
+    enabled,
+    refetchInterval: fallbackPoll(60_000),
+  });
+
+/** The merge locks of a board's repos that anyone holds or waits for (routes/mergeLock.ts, COPL-230). */
+export const useTaskMerge = (boardId: string, taskId: string, enabled: boolean) =>
+  useQuery({
+    queryKey: KEYS.taskMerge(boardId, taskId),
+    queryFn: () => api<{ locks: MergeLock[] }>(`/tasks/${taskId}/merge-lock`),
     enabled,
     refetchInterval: fallbackPoll(60_000),
   });
