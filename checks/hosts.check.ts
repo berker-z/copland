@@ -8,14 +8,14 @@
    says which hosts each principal's sockets named. Only an agent's own
    token reports a host, never a session, a person's token or a run's
    secret; a report is checked and bounded, upserts by hostname, and tells
-   the owner's tabs. The owner sees each host with whether it is live now,
-   and the flag for one agent live on two hosts at once; nobody else sees
-   where someone's agent runs.
+   the owner's tabs. The owner sees each host with whether it is live now
+   (two at once is no warning since COPL-276); nobody else sees where
+   someone's agent runs.
    ========================================================================== */
 
 import { d1, sqlite } from "./worker.ts";
 import type { Agent, Recipient, Viewer } from "../src/domain/types.ts";
-import { hostList, MAX_HOSTS, MAX_REPOS, parseHostReport, twoHostsWarning } from "../src/domain/hosts.ts";
+import { MAX_HOSTS, MAX_REPOS, parseHostReport } from "../src/domain/hosts.ts";
 
 const { putOwnHost } = await import("../src/worker/routes/hosts.ts");
 const { getAgents } = await import("../src/worker/routes/agents.ts");
@@ -165,15 +165,10 @@ let list = await agents();
 t("the agent's page lists its hosts, the latest report first", of(list, "dev").hosts.map((h) => h.hostname).join(",") === "server,laptop");
 t("each says whether it is live now", of(list, "dev").hosts.find((h) => h.hostname === "laptop")?.live === true && of(list, "dev").hosts.find((h) => h.hostname === "server")?.live === false);
 t("with its version and capabilities", of(list, "dev").hosts.find((h) => h.hostname === "laptop")?.version === "1.0.0" && of(list, "dev").hosts[0].capabilities.repos[0].push === false);
-t("live on one host is no warning", of(list, "dev").liveOnTwoHosts === false);
-t("an agent that never reported has no hosts", of(list, "ops").hosts.length === 0 && of(list, "ops").liveOnTwoHosts === false);
+t("an agent that never reported has no hosts", of(list, "ops").hosts.length === 0);
 sockets = { dev: [{ tokenId: "dev-pat", host: "laptop" }, { tokenId: "dev-pat", host: "server" }] };
 list = await agents();
-t("live on two hosts at once is flagged", of(list, "dev").liveOnTwoHosts === true && of(list, "dev").hosts.every((h) => h.live));
-sockets = { dev: [{ tokenId: "dev-pat", host: "laptop" }, { tokenId: "dev-pat", host: null }] };
-t("a socket that named no host doesn't make a second", (await agents()).find((a) => a.user.id === "dev")?.liveOnTwoHosts === false);
-sockets = { dev: [{ tokenId: "dev-pat", host: "laptop" }, { tokenId: "dev-pat", host: "desk" }] };
-t("a live host that never reported still counts for the flag", of(await agents(), "dev").liveOnTwoHosts === true);
+t("live on two hosts at once, both are live", of(list, "dev").hosts.every((h) => h.live));
 db.exec(`UPDATE api_tokens SET revoked_at = '2026-01-01T00:00:00.000Z' WHERE id = 'dev-pat'`);
 t("a revoked token's sockets are live nowhere", (await agents()).find((a) => a.user.id === "dev")?.hosts.every((h) => !h.live) === true);
 db.exec(`UPDATE api_tokens SET revoked_at = NULL WHERE id = 'dev-pat'`);
@@ -184,14 +179,9 @@ t("kim's agent page has only kim's agent, and none of sam's agents' hosts", ((aw
 sockets = { dev: [{ tokenId: "dev-pat", host: "laptop" }, { tokenId: "dev-pat", host: "server" }] };
 const recipients = async (viewer: Viewer) => (await (await getRecipients(env, viewer)).json()) as Recipient[];
 const samDev = (await recipients(sam)).find((r) => r.user.id === "dev");
-t("the owner's pane says the hosts their agent is live on, and warns", samDev?.hosts.join(",") === "laptop,server" && samDev.liveOnTwoHosts === true && samDev.connected);
+t("the owner's pane says the hosts their agent is live on", samDev?.hosts.join(",") === "laptop,server" && samDev.connected);
 const kimDev = (await recipients(kim)).find((r) => r.user.id === "dev");
-t("someone else's pane says it is connected, never where", kimDev?.connected === true && kimDev.hosts.length === 0 && kimDev.liveOnTwoHosts === false);
-
-/* What the web app says (COPL-182): the warning names the hosts it knows. */
-t("hosts read as a sentence", hostList([]) === "" && hostList(["laptop"]) === "laptop" && hostList(["laptop", "server"]) === "laptop and server" && hostList(["a", "b", "c"]) === "a, b and c");
-t("the warning names both hosts", twoHostsWarning(["laptop", "server"]).startsWith("Live on laptop and server at once: usually a forgotten daemon."));
-t("with a host it can't name, it still warns", twoHostsWarning(["laptop"]).startsWith("Live on two hosts at once"));
+t("someone else's pane says it is connected, never where", kimDev?.connected === true && kimDev.hosts.length === 0);
 
 let failed = 0;
 for (const [name, pass] of cases) {

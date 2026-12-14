@@ -19,7 +19,6 @@
    item lands in the recipient's inbox, and they hear about it on "inbox".
    ========================================================================== */
 
-import { liveOnTwoHosts } from "@/domain/hosts";
 import { MESSAGE_MAX, mayMessage, recipientsOf, type MessageParty } from "@/domain/messages";
 import type { Recipient, SentMessage, Viewer } from "@/domain/types";
 import { requireBoard } from "../access";
@@ -237,7 +236,6 @@ export async function getRecipients(env: Env, viewer: Viewer): Promise<Response>
       own,
       connected: live.has(row.id),
       hosts: hosts.filter((h): h is string => h !== null).sort(),
-      liveOnTwoHosts: liveOnTwoHosts(hosts),
     };
   });
   return json(list);

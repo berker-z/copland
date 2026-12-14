@@ -135,10 +135,8 @@ The daemon's window keeps a copy of the table in `daemon/box/src/theme.rs`; add 
   for a finger), with `box on` in `text-green` at the right while the
   daemon running it is connected, `box off` in `text-muted` while not.
   Your own agent's row adds the hosts it is live on after its handle,
-  `· laptop` in `text-faint` (COPL-182), and when it is live on two at
-  once a `text-xs text-yellow` line under the row names them: "Live on
-  laptop and server at once: usually a forgotten daemon." (`twoHostsWarning`
-  in src/domain/hosts.ts). Someone else's agent never says where it runs. A
+  `· laptop` in `text-faint` (COPL-182); live on two at once is no
+  warning (COPL-276). Someone else's agent never says where it runs. A
   picked row turns `bg-raised` with its handle in accent, and opens the
   message input under it, after a muted line saying nothing reads the
   message until its box is connected when it is off. Picking it again
@@ -295,9 +293,8 @@ The daemon's window keeps a copy of the table in `daemon/box/src/theme.rs`; add 
   text-muted` its runtimes (one not on PATH or not logged in in
   `text-yellow`, saying which) and the repos it pushes to, then a
   `text-yellow` line for each repo it can't clone or push to, the daemon's
-  detail after it in `text-muted`. Live on two hosts at once, the page's
-  hint under the agent's handle is the same yellow warning as /nudge's,
-  in place of the usual line (a paused agent's says it is paused).
+  detail after it in `text-muted`. The page's hint under the agent's
+  handle is the usual line, or, for a paused agent, that it is paused.
 - While a run holds the task, the task modal's comment box has a line
   above it (COPL-139) in `text-xs text-muted`, the handle in
   `text-accent`: "berker-z/dev is working on this. It sees new comments

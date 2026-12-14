@@ -31,6 +31,9 @@ let
     cfg.configFile
   ];
   exec = words: lib.concatStringsSep " " words;
+  # The config the daemon reads: `configFile`, else its default,
+  # `$XDG_CONFIG_HOME/copland/daemon.toml` (`%E` is systemd's for it).
+  configPath = if cfg.configFile != null then cfg.configFile else "%E/copland/daemon.toml";
 
   # The runtimes first, then the profiles a NixOS or home-manager user's
   # programs are in, then a plain distribution's: the service manager's own
@@ -137,6 +140,12 @@ in
       Unit = {
         Description = "Copland daemon: runs your Copland agents on this machine";
         Documentation = "https://github.com/berker-z/copland/blob/main/daemon/README.md";
+        # Until `copland-daemon --setup` writes the config, the unit is
+        # skipped rather than started, so it doesn't fail and restart every
+        # ten seconds (COPL-276). Setup ends saying to restart it, which
+        # starts it then. Not a path unit: that would start it again after
+        # `copland-daemon stop` while the config is there.
+        ConditionPathExists = configPath;
       };
       Service = {
         ExecStart = exec (

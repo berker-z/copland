@@ -1013,12 +1013,6 @@ pub fn board_from(st: &Status, feed: Option<&Feed>, here: Option<&str>, now: f64
             board.done_window = w.done_window_hours as f64 * 3600.0;
             if let Some(e) = &f.error {
                 board.note = Some((format!("× {e}"), Role::Red));
-            } else if let Some(a) = w.agents.iter().find(|a| a.live_on_two_hosts && !a.paused) {
-                /* Usually a forgotten daemon (COPL-183): the agents screen says it in full. */
-                board.note = Some((
-                    format!("{} live on {} at once", a.name, crate::agents::where_live(a)),
-                    Role::Yellow,
-                ));
             }
         }
         None => {
@@ -1687,7 +1681,6 @@ mod tests {
                 name: "dev".into(),
                 paused: false,
                 hosts: Vec::new(),
-                live_on_two_hosts: false,
             }],
             todo: vec![task("T-1", None, false), task("T-2", None, false)],
             doing: vec![
@@ -1745,7 +1738,9 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_live_on_two_hosts_is_warned_about_in_the_status_line() {
+    fn an_agent_live_on_two_hosts_is_no_warning() {
+        /* Since COPL-262 only the box its owner turned on starts runs, so two live boxes are
+        normal (COPL-276): a run from one that is off is refused, and its daemon says so. */
         let wall = SystemTime::now();
         let host = |name: &str, live: bool| copland_daemon_core::api::WiredHost {
             hostname: name.into(),
@@ -1757,7 +1752,6 @@ mod tests {
             name: "dev".into(),
             paused,
             hosts: vec![host("server", true), host("old", false), host("laptop", true)],
-            live_on_two_hosts: true,
         };
         let feed = |agent: WiredAgent| Feed {
             url: "http://x".into(),
@@ -1777,17 +1771,13 @@ mod tests {
             ..Default::default()
         };
         let st = daemon(Phase::Idle, &[]);
-        let b = board_from(&st, Some(&feed(agent(false))), None, 0.0, wall);
-        assert_eq!(
-            b.note,
-            Some(("dev live on laptop and server at once".into(), Role::Yellow))
-        );
-        /* Paused, it starts nothing anywhere: no warning, as on its page in Copland. */
-        assert!(
-            board_from(&st, Some(&feed(agent(true))), None, 0.0, wall)
-                .note
-                .is_none()
-        );
+        for paused in [false, true] {
+            assert!(
+                board_from(&st, Some(&feed(agent(paused))), None, 0.0, wall)
+                    .note
+                    .is_none()
+            );
+        }
     }
 
     #[test]

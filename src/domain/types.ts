@@ -290,8 +290,6 @@ export interface Wired {
      * start there (on its PATH and logged in), for the pane's switches (COPL-267).
      */
     hosts: { hostname: string; live: boolean; on: boolean; lastReportedAt: string; runtimes: string[] }[];
-    /** Live on two hosts at once, usually a forgotten daemon (AgentHost, Agent.liveOnTwoHosts). */
-    liveOnTwoHosts: boolean;
   }[];
   todo: WiredTask[];
   /** Live claims first (oldest claim first), then active tasks no run holds. */
@@ -571,8 +569,6 @@ export interface Agent {
   runs: Run[];
   /** The machines its daemon has reported from (COPL-135), the latest report first. */
   hosts: AgentHost[];
-  /** Live on two hosts at once (sockets naming two hostnames), usually a forgotten daemon: warn the owner. */
-  liveOnTwoHosts: boolean;
   createdAt: string;
 }
 
@@ -851,8 +847,6 @@ export interface Recipient {
   connected: boolean;
   /** Your own agent's: the hosts it is live on now, by name (COPL-135). Always empty for someone else's. */
   hosts: string[];
-  /** Your own agent's: live on two hosts at once, usually a forgotten daemon. Always false for someone else's. */
-  liveOnTwoHosts: boolean;
 }
 
 /** GET /api/inbox: one page, newest first (by created time, then id). */
