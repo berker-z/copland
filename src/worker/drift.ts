@@ -23,8 +23,11 @@
    merge. It never makes the task review first: only a person chooses that
    (COPL-194).
 
-   Measured when the PR opens or moves, when the default branch moves (every
-   open PR on that repo), and when someone revalidates. Runs after the
+   Measured against the branch the PR merges into: the default branch, or
+   for a lane's stacked PR the branch of the task below it, until GitHub
+   retargets it to the default branch and it starts over (COPL-239). When
+   the PR opens or moves, when the branch it merges into moves (every open
+   PR into it), and when someone revalidates. Runs after the
    webhook has answered (waitUntil), with its own live-update batch.
    ========================================================================== */
 
@@ -77,7 +80,7 @@ export interface PullRef {
   number: number;
   /** The PR's head commit. */
   head: string;
-  /** The branch it merges into: the default branch, for a task's PR. */
+  /** The branch it merges into: the default branch, or for a lane's stacked PR the branch of the task below it (COPL-239). */
   into: string;
 }
 
@@ -104,6 +107,7 @@ export async function measureDrift(env: Env, ctx: ExecutionContext, pr: PullRef,
     taskFiles: head.files,
     overlap: overlapOf(mainFiles, head.files),
     revalidated: rows.some((r) => r.revalidated_main === main),
+    into: pr.into,
   };
 
   const json = JSON.stringify(drift);
@@ -146,16 +150,21 @@ export async function noticeDrift(env: Env, rows: PullRow[], drift: Drift, chang
   }
 }
 
-/** Every open PR on the repo that names a task, as stored: what to measure again when the default branch moves. */
-export async function openPulls(db: D1Database, repo: string, into: string): Promise<PullRef[]> {
+/**
+ * Every open PR on the repo that names a task and merges into `branch`, as
+ * stored: what to measure again when that branch moves. A PR whose target
+ * isn't known yet (stored before COPL-239) counts as the default branch's.
+ */
+export async function openPulls(db: D1Database, repo: string, branch: string, defaultBranch: string): Promise<PullRef[]> {
   const { results } = await db
     .prepare(
       `SELECT DISTINCT c.name, c.head_sha FROM task_code c JOIN board_repos r ON r.id = c.repo_id
-        WHERE r.repo = ?1 AND c.kind = 'pull' AND c.state IN ('open', 'draft') AND c.head_sha IS NOT NULL`,
+        WHERE r.repo = ?1 AND c.kind = 'pull' AND c.state IN ('open', 'draft') AND c.head_sha IS NOT NULL
+          AND coalesce(c.base_ref, ?3) = ?2`,
     )
-    .bind(repo)
+    .bind(repo, branch, defaultBranch)
     .all<{ name: string; head_sha: string }>();
-  return results.map((r) => ({ repo, number: Number(r.name), head: r.head_sha, into }));
+  return results.map((r) => ({ repo, number: Number(r.name), head: r.head_sha, into: branch }));
 }
 
 /* ------------------------------------------------- for the agent at work -- */
@@ -177,15 +186,20 @@ const driftStateOf = (d: Drift) => driftState(d);
 async function taskPulls(db: D1Database, taskId: string) {
   const { results } = await db
     .prepare(
-      `SELECT c.name, c.url, c.head_sha, r.repo FROM task_code c JOIN board_repos r ON r.id = c.repo_id
+      `SELECT c.name, c.url, c.head_sha, c.base_ref, r.repo FROM task_code c JOIN board_repos r ON r.id = c.repo_id
         WHERE c.task_id = ?1 AND c.kind = 'pull' AND c.state IN ('open', 'draft') AND c.head_sha IS NOT NULL`,
     )
     .bind(taskId)
-    .all<{ name: string; url: string; head_sha: string; repo: string }>();
+    .all<{ name: string; url: string; head_sha: string; base_ref: string | null; repo: string }>();
   return results;
 }
 
-/** The default branch the PR merges into, as the App sees it. */
+/** The branch a PR merges into: its own target when known, else the default branch, as the App sees it. */
+async function intoOf(env: Env, p: { repo: string; base_ref: string | null }): Promise<string> {
+  return p.base_ref ?? defaultBranch(env, p.repo);
+}
+
+/** The repo's default branch, as the App sees it. */
 async function defaultBranch(env: Env, repo: string): Promise<string> {
   const token = await repoToken(env, repo);
   if (!token) throw new HttpError(409, `The GitHub App isn't installed on ${repo}, so Copland can't measure drift there`);
@@ -197,7 +211,7 @@ export async function getTaskDrift(env: Env, ctx: ExecutionContext, viewer: View
   const { task } = await taskFor(env, viewer, id, "viewer");
   const out: TaskDrift[] = [];
   for (const p of await taskPulls(env.DB, task.id)) {
-    const drift = await measureDrift(env, ctx, { repo: p.repo, number: Number(p.name), head: p.head_sha, into: await defaultBranch(env, p.repo) }, origin);
+    const drift = await measureDrift(env, ctx, { repo: p.repo, number: Number(p.name), head: p.head_sha, into: await intoOf(env, p) }, origin);
     if (drift) out.push({ pr: Number(p.name), repo: p.repo, url: p.url, state: driftStateOf(drift), status: driftStatus(drift).description, drift });
   }
   return json({ pulls: out });
@@ -230,13 +244,13 @@ export async function postRevalidate(
 
   const out: TaskDrift[] = [];
   for (const p of pulls) {
-    const ref = { repo: p.repo, number: Number(p.name), head: p.head_sha, into: await defaultBranch(env, p.repo) };
+    const ref = { repo: p.repo, number: Number(p.name), head: p.head_sha, into: await intoOf(env, p) };
     const now = await measureDrift(env, ctx, ref, origin);
     if (!now) continue;
     if (!now.main.startsWith(main)) {
-      throw conflict(`main has moved on to ${now.main.slice(0, 7)} since ${main.slice(0, 7)}: look at drift again, re-check what changed, then revalidate against the new commit`, "main_moved");
+      throw conflict(`${ref.into} has moved on to ${now.main.slice(0, 7)} since ${main.slice(0, 7)}: look at drift again, re-check what changed, then revalidate against the new commit`, "main_moved");
     }
-    if (now.behind > 0) throw conflict(`#${p.name} is behind main: bring the branch up to date first, then re-check`, "behind");
+    if (now.behind > 0) throw conflict(`#${p.name} is behind ${ref.into}: bring the branch up to date first, then re-check`, "behind");
     await env.DB.prepare(
       `UPDATE task_code SET revalidated_main = ?3
         WHERE kind = 'pull' AND name = ?1 AND repo_id IN (SELECT id FROM board_repos WHERE repo = ?2 AND kind = 'github')`,

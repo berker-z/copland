@@ -689,9 +689,13 @@ docs/DESIGN.md under Touch.
   the supervised run holding a story may claim a task of it whose open
   dependencies are all siblings with work pushed (`task_code` open or
   draft, PR or branch). Anyone else, and any dependency outside the story,
-  waits for merged as before. Pinned in `checks/lanes.check.ts`. Drift for
-  stacked PRs, the daemon's stacking and the guide's stack instructions are
-  COPL-239, 240 and 242
+  waits for merged as before. Pinned in `checks/lanes.check.ts`
+- Drift for stacked PRs (COPL-239, `src/worker/drift.ts`): each PR's target
+  is kept (`task_code.base_ref`, migration 0043) and drift measures against
+  it, re-measuring the PRs into a branch when that branch is pushed. A
+  retarget clears base, drift and re-check. Pinned in
+  `checks/drift.check.ts`. The daemon's stacking and the guide's stack
+  instructions are COPL-240 and 242
 - Messages in the browser (COPL-108, for COPL-44): one line to message an
   agent on its settings page (saying it waits for the next run while one is
   going), a nudge in the task modal's header for your own agents on the

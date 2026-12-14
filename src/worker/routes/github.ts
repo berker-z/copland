@@ -272,7 +272,9 @@ export async function postWebhook(request: Request, env: Env, ctx: ExecutionCont
 
 /**
  * Drift (COPL-93), measured after the webhook has answered: a PR that opened
- * or moved, or every open PR on the repo when its default branch moved.
+ * or moved (a retarget included), or every open PR into a branch that moved:
+ * the default branch, or the branch of a lane's task below a stacked PR
+ * (COPL-239).
  */
 function measureLater(env: Env, ctx: ExecutionContext, event: string, payload: Payload, repo: string, origin: string): void {
   const say = (what: string) => (error: unknown) =>
@@ -283,10 +285,11 @@ function measureLater(env: Env, ctx: ExecutionContext, event: string, payload: P
     ctx.waitUntil(measureDrift(env, ctx, ref, origin).then(() => undefined, say(`${repo}#${pr.number}`)));
   }
   const main = payload.repository?.default_branch;
-  if (event === "push" && main && payload.ref === `refs/heads/${main}` && !payload.deleted) {
+  const branch = payload.ref?.startsWith("refs/heads/") ? payload.ref.slice("refs/heads/".length) : null;
+  if (event === "push" && main && branch && !payload.deleted) {
     ctx.waitUntil(
       (async () => {
-        for (const ref of await openPulls(env.DB, repo, main)) {
+        for (const ref of await openPulls(env.DB, repo, branch, main)) {
           await measureDrift(env, ctx, ref, origin).catch(say(`${repo}#${ref.number}`));
         }
       })(),
@@ -312,20 +315,52 @@ async function tasksNumbered(env: Env, hook: HookRow, numbers: number[]): Promis
  * One task's branch or PR, inserted or brought up to date. CI belongs to a
  * commit, so a new head forgets it until the new commit's checks report.
  */
-function upsertCode(
+export function upsertCode(
   env: Env,
-  link: { taskId: string; repoId: string; kind: "branch" | "pull"; name: string; title: string | null; url: string; state: PullState; ref: CodeRef; headSha: string | null },
+  link: {
+    taskId: string;
+    repoId: string;
+    kind: "branch" | "pull";
+    name: string;
+    title: string | null;
+    url: string;
+    state: PullState;
+    ref: CodeRef;
+    headSha: string | null;
+    /** A PR's target branch. */
+    baseRef?: string | null;
+  },
   now: string,
 ): D1PreparedStatement {
+  /* A PR retargeted (a stack's, to the default branch once the one below merges, COPL-239) starts over:
+     a fresh base, no old drift, no re-check of a branch it no longer merges into. */
+  const moved = `task_code.base_ref IS NOT NULL AND excluded.base_ref IS NOT NULL AND task_code.base_ref != excluded.base_ref`;
   return env.DB.prepare(
-    `INSERT INTO task_code (id, task_id, repo_id, kind, name, title, url, state, ref, head_sha, ci, updated_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11)
+    `INSERT INTO task_code (id, task_id, repo_id, kind, name, title, url, state, ref, head_sha, ci, updated_at, base_ref)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11, ?12)
      ON CONFLICT (task_id, repo_id, kind, name) DO UPDATE SET
        title = excluded.title, url = excluded.url, state = excluded.state, ref = excluded.ref,
        ci = CASE WHEN excluded.head_sha IS NULL OR task_code.head_sha IS excluded.head_sha THEN task_code.ci ELSE NULL END,
        head_sha = coalesce(excluded.head_sha, task_code.head_sha),
+       base_sha = CASE WHEN ${moved} THEN NULL ELSE task_code.base_sha END,
+       drift = CASE WHEN ${moved} THEN NULL ELSE task_code.drift END,
+       revalidated_main = CASE WHEN ${moved} THEN NULL ELSE task_code.revalidated_main END,
+       base_ref = coalesce(excluded.base_ref, task_code.base_ref),
        updated_at = excluded.updated_at`,
-  ).bind(crypto.randomUUID(), link.taskId, link.repoId, link.kind, link.name, link.title, link.url, link.state, link.ref, link.headSha, now);
+  ).bind(
+    crypto.randomUUID(),
+    link.taskId,
+    link.repoId,
+    link.kind,
+    link.name,
+    link.title,
+    link.url,
+    link.state,
+    link.ref,
+    link.headSha,
+    now,
+    link.baseRef ?? null,
+  );
 }
 
 /* Each of these answers the tasks whose code it changed. */
@@ -367,7 +402,18 @@ async function onPull(env: Env, hook: HookRow, payload: Payload, now: string, ch
     ...linked.map((l) =>
       upsertCode(
         env,
-        { taskId: l.taskId, repoId: hook.id, kind: "pull", name, title: pr.title.slice(0, 300), url: pr.html_url, state, ref: l.ref, headSha: pr.head.sha },
+        {
+          taskId: l.taskId,
+          repoId: hook.id,
+          kind: "pull",
+          name,
+          title: pr.title.slice(0, 300),
+          url: pr.html_url,
+          state,
+          ref: l.ref,
+          headSha: pr.head.sha,
+          baseRef: pr.base?.ref ?? null,
+        },
         now,
       ),
     ),

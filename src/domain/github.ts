@@ -136,6 +136,12 @@ export interface Drift {
   overlap: string[];
   /** Someone re-checked the PR against this `main` (revalidate). */
   revalidated: boolean;
+  /**
+   * The branch `main` is the head of: the PR's target. The default branch,
+   * or for a lane's stacked PR the branch of the task below it until GitHub
+   * retargets it (COPL-239). Absent in drift kept before then: "main".
+   */
+  into?: string;
 }
 
 export type DriftState = "clean" | "behind" | "recheck" | "revalidated";
@@ -168,6 +174,7 @@ const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
 /** The copland/drift commit status for a PR: what GitHub shows, and what branch protection requires. */
 export function driftStatus(d: Drift): { state: "success" | "pending"; description: string } {
+  const main = d.into ?? "main";
   switch (driftState(d)) {
     case "behind":
       return { state: "pending", description: `${plural(d.behind, "commit")} behind ${short(d.main)}: bring the branch up to date` };
@@ -176,15 +183,15 @@ export function driftStatus(d: Drift): { state: "success" | "pending"; descripti
         state: "success",
         description:
           d.mainFiles.length === 0
-            ? "main hasn't moved since this work started"
-            : `main changed ${plural(d.mainFiles.length, "file")} since this work started, none of this PR's`,
+            ? `${main} hasn't moved since this work started`
+            : `${main} changed ${plural(d.mainFiles.length, "file")} since this work started, none of this PR's`,
       };
     case "revalidated":
-      return { state: "success", description: `re-checked against ${short(d.main)}: ${plural(d.overlap.length, "file")} main changed too` };
+      return { state: "success", description: `re-checked against ${short(d.main)}: ${plural(d.overlap.length, "file")} ${main} changed too` };
     case "recheck":
       return {
         state: "pending",
-        description: `main changed ${plural(d.overlap.length, "file")} this PR changes since it started: re-check, then revalidate`,
+        description: `${main} changed ${plural(d.overlap.length, "file")} this PR changes since it started: re-check, then revalidate`,
       };
   }
 }
@@ -201,9 +208,10 @@ export function driftNotice(before: Pick<Drift, "overlap"> | null, now: Drift): 
   const known = new Set(before && before.overlap.length >= DRIFT_HEAVY ? before.overlap : []);
   if (now.overlap.every((f) => known.has(f))) return null;
   const files = now.overlap.map((f) => `- \`${f}\``).join("\n");
+  const main = now.into ?? "main";
   return (
-    `Copland (drift): main changed ${plural(now.overlap.length, "file")} this PR changes since its base \`${short(now.base)}\`, now at \`${short(now.main)}\`:\n\n${files}\n\n` +
-    "Re-check before merging: bring main in, read what changed in these files, rerun the checks, then revalidate. This changes nothing about who merges."
+    `Copland (drift): ${main} changed ${plural(now.overlap.length, "file")} this PR changes since its base \`${short(now.base)}\`, now at \`${short(now.main)}\`:\n\n${files}\n\n` +
+    `Re-check before merging: bring ${main} in, read what changed in these files, rerun the checks, then revalidate. This changes nothing about who merges.`
   );
 }
 
