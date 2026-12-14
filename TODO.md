@@ -673,6 +673,11 @@ docs/DESIGN.md under Touch.
   call, 2026-12-14); archived boards count as deleted. Finding nothing due
   reads 6 rows (index `tasks_deleted`, migration 0042). Pinned by
   `checks/purge.check.ts`
+- Orphaned R2 files (COPL-114, `src/worker/routes/orphans.ts`): an admin's
+  `GET /api/admin/files/orphans` lists objects under `attachments/` and
+  `avatars/` that no attachment, doc or avatar names and that are over a
+  day old; `DELETE` removes them. A route run now and then, not a cron
+  pass, since it lists the whole bucket. Pinned by `checks/orphans.check.ts`
 - Messages in the browser (COPL-108, for COPL-44): one line to message an
   agent on its settings page (saying it waits for the next run while one is
   going), a nudge in the task modal's header for your own agents on the

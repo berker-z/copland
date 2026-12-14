@@ -39,6 +39,7 @@ import { connectDesk } from "./desk";
 import { Changes, connectLive } from "./live";
 import { Router, type Params } from "./router";
 import { deleteInvite, getInvites, getUsers, patchUser, postInvite } from "./routes/admin";
+import { deleteOrphans, getOrphans } from "./routes/orphans";
 import {
   deleteBoard,
   deleteMember,
@@ -392,7 +393,9 @@ const api = new Router<Ctx>()
   /* The instance's GitHub App (routes/github.ts, githubApp.ts); GitHub's redirect back is /auth/github/callback. */
   .on("GET", "/api/admin/github", ({ env, viewer }) => getAdminGithub(env, viewer))
   .on("POST", "/api/admin/github/manifest", ({ viewer, url }) => postManifest(viewer, url))
-  .on("DELETE", "/api/admin/github", ({ env, viewer, changes }) => deleteAdminGithub(env, viewer, changes));
+  .on("DELETE", "/api/admin/github", ({ env, viewer, changes }) => deleteAdminGithub(env, viewer, changes))
+  .on("GET", "/api/admin/files/orphans", ({ env, viewer }) => getOrphans(env, viewer))
+  .on("DELETE", "/api/admin/files/orphans", ({ env, viewer }) => deleteOrphans(env, viewer));
 
 interface OpenCtx {
   request: Request;

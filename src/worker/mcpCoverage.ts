@@ -228,6 +228,8 @@ export const ROUTE_COVERAGE: Record<string, Coverage> = {
   "GET /api/admin/invites": { skip: "admin: invite links" },
   "POST /api/admin/invites": { skip: "admin: invite links" },
   "DELETE /api/admin/invites/:id": { skip: "admin: invite links" },
+  "GET /api/admin/files/orphans": { skip: "admin: R2 objects no row points at, listed" },
+  "DELETE /api/admin/files/orphans": { skip: "admin: R2 objects no row points at, deleted" },
 
   /* Tokens themselves. */
   "GET /api/tokens": { skip: "browser: token management never goes through a token" },
