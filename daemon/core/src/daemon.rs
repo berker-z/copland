@@ -408,8 +408,7 @@ impl Daemon {
         });
     }
 
-    /// Say whether this daemon starts at login (`service::autostarts`), for the status: the tray
-    /// offers to stop it only when it doesn't (COPL-224).
+    /// Say whether this daemon starts at login (`service::autostarts`), for the status.
     pub fn set_autostart(&self, on: bool) {
         self.state_tx.send_modify(|s| s.autostart = on);
     }

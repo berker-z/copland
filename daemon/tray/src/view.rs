@@ -2,6 +2,7 @@
 //! values, so each platform's item (the StatusNotifierItem here, the macOS one later) only draws
 //! them.
 
+use copland_daemon_core::host_switch;
 use copland_daemon_core::status::{Agent, Status};
 
 /// The four states the icons come in (`daemon/release/tray/<state>`).
@@ -33,9 +34,15 @@ impl Icon {
 /// What a menu entry does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    /// Start `copland-box` on the same config (COPL-201). With no daemon running it offers to
-    /// start one, so it is there either way.
+    /// Open Copland: start `copland-box` on the same config (COPL-201). With no daemon running it
+    /// offers to start one, so it is there either way.
     OpenBox,
+    /// Turn the agent (its user id) on or off on this machine: the switch under /wired
+    /// (COPL-282), the one on/off there is.
+    Switch {
+        agent: String,
+        on: bool,
+    },
     /// Hold the agent in this slot on this machine (the socket's `hold`).
     Hold {
         slot: u64,
@@ -47,10 +54,8 @@ pub enum Action {
         slot: u64,
         run: String,
     },
-    /// Stop the daemon, the way `copland-daemon stop` does, and then quit the tray (COPL-224): a
-    /// workstation's Quit Copland.
-    StopCopland,
-    /// Start the daemon, as `copland-daemon start` does, when none is running.
+    /// Start the daemon, as `copland-daemon start` does, when none is running: the service starts
+    /// at login, so this is for one stopped since.
     StartCopland,
     /// Quit the tray, and only the tray: the daemon keeps running.
     Quit,
@@ -99,11 +104,9 @@ pub struct View {
 /// The tray for `status`, None when no daemon answers, with `error` (the last request the daemon
 /// refused, or why it can't be reached) in the tooltip and as the menu's first line.
 ///
-/// How it ends depends on the daemon (COPL-224). One started by hand (a workstation's) goes with
-/// the tray (COPL-225): the one way to close it is Quit Copland, which stops the daemon and the
-/// tray, asking first in a submenu when runs are going. One that starts at login (a server's,
-/// `autostart`) outlives the tray, which only quits. With no daemon running, it offers to start
-/// one.
+/// Each agent has its switch for this machine (COPL-282), when the server has said who it is.
+/// Quit closes the tray alone: the daemon is a service and keeps running. With no daemon
+/// running, it offers to start one.
 pub fn view(status: Option<&Status>, error: Option<&str>) -> View {
     let mut tooltip = Vec::new();
     let mut menu = Vec::new();
@@ -111,13 +114,13 @@ pub fn view(status: Option<&Status>, error: Option<&str>) -> View {
         menu.push(Entry::note(format!("× {e}")));
         menu.push(Entry::Separator);
     }
-    menu.push(Entry::does("Open the box", Action::OpenBox));
+    menu.push(Entry::does("Open Copland", Action::OpenBox));
     menu.push(Entry::Separator);
     let icon = match status {
         None => {
             tooltip.push("not running".to_string());
             menu.push(Entry::note("The daemon isn't running"));
-            menu.push(Entry::does("Start Copland", Action::StartCopland));
+            menu.push(Entry::does("Start the daemon", Action::StartCopland));
             Icon::Stopped
         }
         Some(s) => {
@@ -148,47 +151,12 @@ pub fn view(status: Option<&Status>, error: Option<&str>) -> View {
         tooltip.push(format!("× {e}"));
     }
     menu.push(Entry::Separator);
-    match status {
-        None => menu.push(Entry::does("Quit tray", Action::Quit)),
-        Some(s) if s.autostart => menu.push(Entry::does("Quit tray (daemon keeps running)", Action::Quit)),
-        Some(s) => menu.push(quit(s)),
-    }
+    menu.push(Entry::does("Quit tray", Action::Quit));
     View {
         icon,
         title: "Copland".into(),
         tooltip,
         menu,
-    }
-}
-
-/// Quit Copland: straight away when no run is going, else a submenu saying what quitting does to
-/// the runs, its last entry the one that quits.
-fn quit(s: &Status) -> Entry {
-    let runs: Vec<(&Agent, &str)> = s
-        .agents
-        .iter()
-        .flat_map(|a| a.runs.iter().map(move |r| (a, on(r.task.as_deref()))))
-        .collect();
-    let goes = |on: &str| match on {
-        "messages" => "will be interrupted",
-        _ => "will go back to todo",
-    };
-    let confirm = match runs.as_slice() {
-        [] => return Entry::does("Quit Copland", Action::StopCopland),
-        [(_, on)] => format!("Quit Copland: 1 run on {on} {}", goes(on)),
-        more => format!("Quit Copland: {} runs will be interrupted", more.len()),
-    };
-    let mut entries = Vec::new();
-    if runs.len() > 1 {
-        for (a, on) in &runs {
-            entries.push(Entry::note(format!("{}'s run on {on} {}", name(a), goes(on))));
-        }
-        entries.push(Entry::Separator);
-    }
-    entries.push(Entry::does(confirm, Action::StopCopland));
-    Entry::Menu {
-        label: "Quit Copland".into(),
-        entries,
     }
 }
 
@@ -230,6 +198,15 @@ fn line(a: &Agent) -> String {
 
 fn entries(a: &Agent, menu: &mut Vec<Entry>) {
     let name = name(a);
+    if let Some(id) = &a.user_id {
+        menu.push(Entry::does(
+            host_switch::label(name, a.off_in_copland),
+            Action::Switch {
+                agent: id.clone(),
+                on: a.off_in_copland,
+            },
+        ));
+    }
     menu.push(if a.held {
         Entry::does(
             format!("Release {name} on this machine"),
@@ -316,12 +293,12 @@ mod tests {
     }
 
     fn open() -> [Entry; 2] {
-        [Entry::does("Open the box", Action::OpenBox), Entry::Separator]
+        [Entry::does("Open Copland", Action::OpenBox), Entry::Separator]
     }
 
-    /// How a workstation's menu ends, with no run going: one way out, which stops the daemon too.
+    /// How every menu ends: quitting the tray alone (COPL-282).
     fn quit() -> [Entry; 2] {
-        [Entry::Separator, Entry::does("Quit Copland", Action::StopCopland)]
+        [Entry::Separator, Entry::does("Quit tray", Action::Quit)]
     }
 
     #[test]
@@ -333,77 +310,57 @@ mod tests {
         let mut menu = open().to_vec();
         menu.extend([
             Entry::note("The daemon isn't running"),
-            Entry::does("Start Copland", Action::StartCopland),
-            Entry::Separator,
-            Entry::does("Quit tray", Action::Quit),
+            Entry::does("Start the daemon", Action::StartCopland),
         ]);
+        menu.extend(quit());
         assert_eq!(v.menu, menu);
     }
 
-    /* COPL-224: a daemon that starts at login outlives the tray, which only quits. */
+    /* COPL-282: quitting the tray leaves the daemon and its runs alone, runs going or not. */
     #[test]
-    fn a_server_daemon_is_left_running_by_quit() {
+    fn quit_closes_only_the_tray() {
         let mut a = agent(1, "berker-z/dev");
         a.runs = vec![run("aaaa", Some("COPL-166"))];
-        let mut s = status(vec![a]);
-        s.autostart = true;
-        let v = view(Some(&s), None);
-        assert_eq!(
-            v.menu[v.menu.len() - 2..],
-            [
-                Entry::Separator,
-                Entry::does("Quit tray (daemon keeps running)", Action::Quit)
-            ]
-        );
-        assert!(!v.menu.iter().any(|e| matches!(e, Entry::Menu { .. })));
+        for s in [status(vec![a.clone()]), status(vec![])] {
+            let v = view(Some(&s), None);
+            assert!(v.menu.ends_with(&quit()), "{:?}", v.menu);
+            assert!(!v.menu.iter().any(|e| matches!(e, Entry::Menu { .. })));
+        }
     }
 
-    /* COPL-225: a workstation's tray has one way out, Quit Copland, which stops the daemon too,
-    and nothing that quits the tray alone. */
+    /* COPL-282: the switch for this machine, once the server has said who the agent is. */
     #[test]
-    fn a_workstation_tray_only_quits_with_the_daemon() {
+    fn each_agent_has_its_switch_for_this_machine() {
+        let mut a = agent(1, "berker-z/dev");
+        a.user_id = Some("u-dev".into());
+        let v = view(Some(&status(vec![a.clone()])), None);
+        assert_eq!(
+            v.menu[2],
+            Entry::does(
+                "Turn dev off here",
+                Action::Switch {
+                    agent: "u-dev".into(),
+                    on: false
+                }
+            )
+        );
+        a.off_in_copland = true;
+        let v = view(Some(&status(vec![a])), None);
+        assert_eq!(
+            v.menu[2],
+            Entry::does(
+                "Turn dev on here",
+                Action::Switch {
+                    agent: "u-dev".into(),
+                    on: true
+                }
+            )
+        );
+        /* Not yet known: no switch, the hold first. */
         let v = view(Some(&status(vec![agent(1, "berker-z/dev")])), None);
-        assert!(v.menu.ends_with(&quit()), "{:?}", v.menu);
-        assert!(!v.menu.iter().any(|e| matches!(
-            e,
-            Entry::Item {
-                action: Some(Action::Quit),
-                ..
-            }
-        )));
-    }
-
-    /* COPL-224: with a run going, Quit Copland asks first, saying where the run goes. */
-    #[test]
-    fn quitting_with_a_run_going_asks_first() {
-        let mut a = agent(1, "berker-z/dev");
-        a.runs = vec![run("aaaa", Some("COPL-166"))];
-        let v = view(Some(&status(vec![a])), None);
         assert_eq!(
-            v.menu[v.menu.len() - 2..],
-            [
-                Entry::Separator,
-                Entry::Menu {
-                    label: "Quit Copland".into(),
-                    entries: vec![Entry::does(
-                        "Quit Copland: 1 run on COPL-166 will go back to todo",
-                        Action::StopCopland
-                    )],
-                },
-            ]
-        );
-        let mut a = agent(1, "berker-z/dev");
-        a.runs = vec![run("bbbb", None)];
-        let v = view(Some(&status(vec![a])), None);
-        let Some(Entry::Menu { entries, .. }) = v.menu.last() else {
-            panic!("a submenu: {:?}", v.menu);
-        };
-        assert_eq!(
-            entries[..],
-            [Entry::does(
-                "Quit Copland: 1 run on messages will be interrupted",
-                Action::StopCopland
-            )]
+            v.menu[2],
+            Entry::does("Hold dev on this machine", Action::Hold { slot: 1 })
         );
     }
 
@@ -475,19 +432,7 @@ mod tests {
                 },
             ),
         ]);
-        menu.extend([
-            Entry::Separator,
-            Entry::Menu {
-                label: "Quit Copland".into(),
-                entries: vec![
-                    Entry::note("dev's run on COPL-166 will go back to todo"),
-                    Entry::note("dev's run on messages will be interrupted"),
-                    Entry::note("ops's run on COPL-12 will go back to todo"),
-                    Entry::Separator,
-                    Entry::does("Quit Copland: 3 runs will be interrupted", Action::StopCopland),
-                ],
-            },
-        ]);
+        menu.extend(quit());
         assert_eq!(v.menu, menu);
     }
 
@@ -571,7 +516,7 @@ mod tests {
             [
                 Entry::note("× no run zzzz going for @berker-z/dev (slot 1)"),
                 Entry::Separator,
-                Entry::does("Open the box", Action::OpenBox),
+                Entry::does("Open Copland", Action::OpenBox),
             ]
         );
         assert_eq!(view(None, Some("x")).icon, Icon::Stopped);

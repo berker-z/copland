@@ -6,17 +6,17 @@
 # Nix files without a cache. What the module would install is the units, and
 # those are what is checked:
 # - with the defaults, ExecStart and ExecReload are the stub's daemon with no
-#   --config, PATH has the usual profiles, no tray unit is rendered, and the
-#   daemon starts at nothing (no WantedBy, COPL-223);
+#   --config, PATH has the usual profiles, the daemon is wanted by
+#   default.target and the tray, rendered too, by graphical-session.target
+#   (COPL-282), and nothing warns;
 # - the daemon's unit is skipped until its config is there
 #   (ConditionPathExists, the default config or configFile, COPL-276);
-# - with runtimes, configFile and the tray, the runtimes lead PATH, --config
-#   follows both commands and the tray is part of graphical-session.target,
-#   still started by hand;
-# - with autostart and tray.autostart, the daemon is wanted by default.target
-#   and the tray by graphical-session.target;
+# - with runtimes and configFile, the runtimes lead PATH, --config follows
+#   both commands and the tray is part of graphical-session.target;
+# - tray.enable = false renders no tray unit;
+# - the deprecated autostart and tray.autostart change no unit, and warn;
 # - every line of release/copland-daemon.service's [Service] and [Install]
-#   is in the autostarting module's unit (with the stub for %h/.local/bin),
+#   is in the module's unit (with the stub for %h/.local/bin),
 #   and every key the module sets there is in the shipped one, PATH aside:
 #   the two can't drift apart.
 {
@@ -59,14 +59,11 @@ let
   full = home {
     runtimes = [ runtime ];
     configFile = "%h/.config/copland/work.toml";
-    tray.enable = true;
   };
-  server = home {
-    autostart = true;
-    tray = {
-      enable = true;
-      autostart = true;
-    };
+  noTray = home { tray.enable = false; };
+  old = home {
+    autostart = false;
+    tray.autostart = false;
   };
 in
 pkgs.runCommand "copland-home-manager-module"
@@ -74,10 +71,13 @@ pkgs.runCommand "copland-home-manager-module"
     plainDaemon = unit plain "copland-daemon";
     fullDaemon = unit full "copland-daemon";
     fullTray = unit full "copland-tray";
-    serverDaemon = unit server "copland-daemon";
-    serverTray = unit server "copland-tray";
-    hasPlainTray =
-      if plain.config.xdg.configFile ? "systemd/user/copland-tray.service" then "yes" else "no";
+    plainTray = unit plain "copland-tray";
+    oldDaemon = unit old "copland-daemon";
+    oldTray = unit old "copland-tray";
+    hasNoTray =
+      if noTray.config.xdg.configFile ? "systemd/user/copland-tray.service" then "yes" else "no";
+    plainWarnings = builtins.length plain.config.warnings;
+    oldWarnings = builtins.length old.config.warnings;
     shipped = ../release/copland-daemon.service;
     inherit stub runtime;
   }
@@ -91,8 +91,10 @@ pkgs.runCommand "copland-home-manager-module"
     has "$plainDaemon" "ExecReload=$stub/bin/copland-daemon reload"
     grep -q '^Environment=PATH=%h/.nix-profile/bin:/etc/profiles/per-user/%u/bin:' "$plainDaemon" \
       || fail "the default PATH doesn't start with the profiles"
-    [ "$hasPlainTray" = no ] || fail "a tray unit without tray.enable"
-    hasnt "$plainDaemon" "WantedBy="
+    [ "$hasNoTray" = no ] || fail "a tray unit with tray.enable = false"
+    has "$plainDaemon" "WantedBy=default.target"
+    has "$plainTray" "WantedBy=graphical-session.target"
+    [ "$plainWarnings" = 0 ] || fail "the defaults warn"
     # Skipped, not crash-looping, until setup writes the config (COPL-276).
     has "$plainDaemon" "ConditionPathExists=%E/copland/daemon.toml"
     has "$fullDaemon" "ConditionPathExists=%h/.config/copland/work.toml"
@@ -103,18 +105,17 @@ pkgs.runCommand "copland-home-manager-module"
       || fail "the runtimes don't lead PATH"
     has "$fullTray" "ExecStart=$stub/bin/copland-tray --config %h/.config/copland/work.toml"
     has "$fullTray" "PartOf=graphical-session.target"
-    hasnt "$fullTray" "WantedBy="
-    hasnt "$fullDaemon" "WantedBy="
-
-    has "$serverDaemon" "WantedBy=default.target"
-    has "$serverTray" "WantedBy=graphical-session.target"
+    # The deprecated options (COPL-282) change nothing and warn, once each.
+    [ "$oldWarnings" = 2 ] || fail "autostart and tray.autostart don't warn"
+    has "$oldDaemon" "WantedBy=default.target"
+    has "$oldTray" "WantedBy=graphical-session.target"
 
     # The lines of the [Service] and [Install] sections, comments and blanks dropped.
     sections() {
       awk '/^\[/ { on = ($0 == "[Service]" || $0 == "[Install]") } on && !/^(#|$|\[)/' "$1"
     }
     sections "$shipped" | sed "s|%h/.local/bin|$stub/bin|g" > shipped
-    sections "$serverDaemon" | grep -v '^Environment=PATH=' > module
+    sections "$plainDaemon" | grep -v '^Environment=PATH=' > module
     while IFS= read -r line; do has module "$line"; done < shipped
     while IFS= read -r line; do has shipped "$line"; done < module
 

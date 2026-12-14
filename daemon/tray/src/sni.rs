@@ -71,7 +71,7 @@ fn escape(text: &str) -> String {
 }
 
 impl ksni::Tray for Tray {
-    /* The menu on a left click too, where "Open the box" is first: a click that opened the box
+    /* The menu on a left click too, where "Open Copland" is first: a click that opened the box
     straight away would leave no way to the menu on hosts that show it only on a left click. */
     const MENU_ON_ACTIVATE: bool = true;
 
@@ -153,24 +153,24 @@ mod tests {
         assert_eq!(tray.icon_pixmap().len(), icons::SIZES.len());
         assert_eq!(tray.tool_tip().description, "not running");
         let menu = tray.menu();
-        /* No daemon: Quit tray last, after Start Copland. */
+        /* No daemon: Quit tray last, after Start the daemon. */
         let Some(ksni::MenuItem::Standard(quit)) = menu.last() else {
             panic!("Quit tray last");
         };
         assert_eq!(quit.label, "Quit tray");
         let Some(ksni::MenuItem::Standard(start)) = menu.iter().rev().nth(2) else {
-            panic!("Start Copland before it");
+            panic!("Start the daemon before it");
         };
-        assert_eq!(start.label, "Start Copland");
+        assert_eq!(start.label, "Start the daemon");
         (start.activate)(&mut tray);
         assert_eq!(rx.try_recv().unwrap(), Action::StartCopland);
         assert!(quit.enabled);
         (quit.activate)(&mut tray);
         assert_eq!(rx.try_recv().unwrap(), Action::Quit);
         let Some(ksni::MenuItem::Standard(open)) = menu.first() else {
-            panic!("Open the box first");
+            panic!("Open Copland first");
         };
-        assert_eq!(open.label, "Open the box");
+        assert_eq!(open.label, "Open Copland");
         (open.activate)(&mut tray);
         assert_eq!(rx.try_recv().unwrap(), Action::OpenBox);
         let Some(ksni::MenuItem::Standard(note)) = menu.get(2) else {
@@ -189,15 +189,15 @@ mod tests {
         assert_eq!(tray.tool_tip().description, "not running");
     }
 
-    /* COPL-224: with a run going, Quit Copland is a submenu whose last item stops. */
+    /* COPL-282: an agent's switch sends its id, and Quit stays the tray's alone with a run going. */
     #[test]
-    fn quit_copland_with_a_run_is_a_submenu() {
+    fn the_switch_sends_the_agent_and_quit_is_the_trays() {
         use copland_daemon_core::status::{Agent, Run, Status};
         use ksni::Tray as _;
         let (tx, mut rx) = mpsc::unbounded_channel();
         let mut tray = Tray::new(tx);
         let agent: Agent = serde_json::from_value(serde_json::json!({
-            "slot": 1, "configured": "me/dev", "handle": "me/dev", "user_id": null,
+            "slot": 1, "configured": "me/dev", "handle": "me/dev", "user_id": "u-dev",
             "url": "http://x", "state": "running", "live": "connected", "last_poll": null,
             "unread": 0, "waiting": [], "messages": 0, "retiring": false,
             "unavailable_since": null, "runs": [], "missing": null, "needs": [],
@@ -224,15 +224,21 @@ mod tests {
             error: None,
         });
         let menu = tray.menu();
-        let Some(ksni::MenuItem::SubMenu(stop)) = menu.last() else {
-            panic!("Quit Copland last");
+        let Some(ksni::MenuItem::Standard(quit)) = menu.last() else {
+            panic!("Quit tray last");
         };
-        assert_eq!(stop.label, "Quit Copland");
-        let Some(ksni::MenuItem::Standard(confirm)) = stop.submenu.last() else {
-            panic!("the confirmation in it");
+        assert_eq!(quit.label, "Quit tray");
+        let Some(ksni::MenuItem::Standard(switch)) = menu.get(2) else {
+            panic!("the switch first under the agent");
         };
-        assert_eq!(confirm.label, "Quit Copland: 1 run on COPL-7 will go back to todo");
-        (confirm.activate)(&mut tray);
-        assert_eq!(rx.try_recv().unwrap(), Action::StopCopland);
+        assert_eq!(switch.label, "Turn dev off here");
+        (switch.activate)(&mut tray);
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Action::Switch {
+                agent: "u-dev".into(),
+                on: false
+            }
+        );
     }
 }

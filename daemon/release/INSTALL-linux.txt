@@ -3,16 +3,15 @@ Copland box @VERSION@, Linux @ARCH@
   bin/copland-box      a window on the daemon (GPUI)
   bin/copland-daemon   the same daemon, headless
   bin/copland-tray     the daemon in your bar's system tray
-  share/               the launcher entries (the box, the tray and the
-                       daemon), the icon and the daemon's systemd user unit
+  share/               the box's launcher entry ("Copland"), the icon and
+                       the daemon's systemd user unit
 
 The layout matches ~/.local, so installing for yourself is one copy:
 
   mkdir -p ~/.local && cp -r --remove-destination bin share ~/.local/
   gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor 2>/dev/null || true
 
-That puts the binaries in ~/.local/bin, copland-box.desktop,
-copland-tray.desktop and copland-daemon.desktop in
+That puts the binaries in ~/.local/bin, copland-box.desktop in
 ~/.local/share/applications and the icon in
 ~/.local/share/icons/hicolor/{scalable,32x32,...,256x256}/apps. The launcher
 runs `copland-box` from PATH; if ~/.local/bin isn't on your desktop
@@ -29,47 +28,45 @@ way (--remove-destination, since the daemon's binary is in use), then
 unit; `copland-daemon --check` says when the daemon running is older than
 the binary on disk.
 
-Then start `copland-box`. Without a config it sets itself up in its window:
-type your Copland's address and approve the box in the browser. Setup ends
-by installing the daemon as a systemd user service (the copland-daemon next
-to the box) and starting it: it runs your agents whether the box is open or
-not, until you stop it or log out. It doesn't start at login: start it
-again from the "Copland Daemon" launcher (`copland-daemon start`; its Stop
-action is `copland-daemon stop`), or from the box, which offers to start the
-service whenever no daemon is running, or to run one until you log out.
-`copland-box --demo` shows the scene without a server.
+Then start Copland (`copland-box`), the one launcher entry. Without a
+config it sets itself up in its window: type your Copland's address and
+approve the box in the browser. Setup ends by installing the daemon as a
+systemd user service (the copland-daemon next to the box), which starts now
+and at every login and runs your agents whether the box is open or not, and
+the tray, which starts with your desktop session. `copland-box --demo` shows
+the scene without a server.
 
-copland-tray shows whether your agents are idle, working or need you, can
-hold an agent or stop a run, and opens the box. It doesn't start at login
-unless you turn that on in the box (menu › settings › tray at login), or
-answer yes when `copland-daemon --setup` asks. It needs a bar or panel with a
-StatusNotifierItem tray: KDE Plasma, waybar, and most others do; GNOME
-needs the AppIndicator extension. Quitting it leaves the daemon running.
+Every machine starts off for each agent: turn one on to have it work there,
+from the tray, the box, or /wired in Copland. That switch is the one on/off;
+the daemon keeps running either way.
+
+copland-tray shows what your agents are doing on this machine, each one's
+switch for this machine, and "Open Copland". It can also hold an agent or
+stop a run. It needs a bar or panel with a StatusNotifierItem tray: KDE
+Plasma, waybar, and most others do; GNOME needs the AppIndicator
+extension. Quitting it closes only the tray.
 
 Upgrading from 0.4.x, where the box ran the agents itself and closing it
 stopped them: the first start says so once and offers the service.
 
-On a machine with no display, run the headless daemon as a service that
-starts at login (and at boot, with lingering):
+On a machine with no display, set the headless daemon up on the terminal;
+setup installs it as a service that starts at login (and at boot, with
+lingering):
 
-  copland-daemon --setup              # approve it in Copland, pick runtimes
-  copland-daemon --install-service --autostart   # a systemd user unit, enabled and started
+  copland-daemon --setup              # approve it in Copland, pick runtimes, install the service
   journalctl --user -u copland-daemon -f
 
-Without --autostart the unit is installed and started but not enabled, as
-on a workstation, where you start it by hand.
-
---install-service writes ~/.config/systemd/user/copland-daemon.service for
-this binary and config, from ~/.local/bin or another place that lasts
-(it says how to get there otherwise). Running it again leaves an
-unchanged unit alone and replaces one that runs a binary since moved. The daemon finds the runtimes when it starts, on
-its PATH, your login shell's and ~/.local/bin; --check shows where.
-On a server you aren't logged in to, `sudo loginctl enable-linger $USER`
-keeps it running and starts it at boot. share/systemd/user/copland-daemon.service is the same
-unit for ~/.local/bin, to install by hand instead.
+`copland-daemon --install-service` installs the service on its own:
+~/.config/systemd/user/copland-daemon.service for this binary and config,
+enabled and started, from ~/.local/bin or another place that lasts (it says
+how to get there otherwise), and the tray's entry in ~/.config/autostart.
+Running it again leaves an unchanged unit alone and replaces one that runs
+a binary since moved. The daemon finds the runtimes when it starts, on its
+PATH, your login shell's and ~/.local/bin; --check shows where. On a server
+you aren't logged in to, `sudo loginctl enable-linger $USER` keeps it
+running and starts it at boot. share/systemd/user/copland-daemon.service is
+the same unit for ~/.local/bin, to install by hand instead.
 `copland-daemon --uninstall-service` stops and removes it.
-`--setup` asks whether to start it at login (no unless you say yes) and
-installs it with --autostart when you do.
 
 What it needs:
 

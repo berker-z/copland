@@ -1020,6 +1020,16 @@ impl Api {
         .map(|_| ())
     }
 
+    /// Turn one of the person's agents on or off on a box (COPL-282, the switch under /wired):
+    /// `agent` is its user id or name, `host` the hostname its daemon reports. The person's write
+    /// token; on turns the agent's other boxes off. The boxes it answers with are not read here.
+    pub async fn switch_host(&self, cred: &Secret, agent: &str, host: &str, on: bool) -> ApiResult<()> {
+        let path = format!("/api/agents/{}/hosts/{}", segment(agent), segment(host));
+        self.send::<serde::de::IgnoredAny>(self.http.put(self.url(&path)).json(&json!({ "on": on })), cred)
+            .await
+            .map(|_| ())
+    }
+
     /// A task by id or key.
     pub async fn task(&self, cred: &Secret, id: &str) -> ApiResult<Task> {
         self.send(self.http.get(self.url(&format!("/api/tasks/{id}"))), cred)
@@ -1172,9 +1182,29 @@ impl Api {
     }
 }
 
+/// One path segment, percent-encoded but for RFC 3986's unreserved characters.
+fn segment(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_segment_is_encoded() {
+        assert_eq!(segment("work-pc.lan_1"), "work-pc.lan_1");
+        assert_eq!(segment("me/dev"), "me%2Fdev");
+        assert_eq!(segment("a b?"), "a%20b%3F");
+    }
 
     #[test]
     fn a_host_report_is_the_shape_the_worker_reads() {

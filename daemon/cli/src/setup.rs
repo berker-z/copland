@@ -1,11 +1,9 @@
 //! `copland-daemon --setup`: the box's setup on a terminal (COPL-177), with plain
 //! prompts on stdin and stdout. The address, approving this machine in the
-//! browser (a device code), a runtime and a workdir per agent, whether to start
-//! the tray at login (COPL-201) and the daemon at login (COPL-223), both no
-//! unless answered yes (neither asked under Nix, where it ends with the
-//! home-manager module instead, COPL-218), then daemon.toml written and the
-//! preflight run on it, offering the fixes it can run, and the service
-//! installed when it is to start at login. The
+//! browser (a device code), a runtime and a workdir per agent, then daemon.toml
+//! written and the preflight run on it, offering the fixes it can run, and the
+//! service installed, started at login with the tray beside it (COPL-282;
+//! under Nix it ends with the home-manager module instead, COPL-218). The
 //! parts are core's (`copland_daemon_core::setup`), the same the box's wizard
 //! drives, so the config and the resume note are the box's too.
 
@@ -15,7 +13,6 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 use copland_daemon_core::api::{Api, ApiError, DevicePoll};
-use copland_daemon_core::autostart::{self, Exec, TRAY};
 use copland_daemon_core::runtime::{self, Found};
 use copland_daemon_core::service::{self, NixManaged, Service};
 use copland_daemon_core::setup::{self, Choice, Saved};
@@ -81,38 +78,16 @@ pub async fn run(config: &Path, url: Option<&str>) -> Result<()> {
         );
     }
     let choices = choose(&mut input, &mut out, &saved, &found)?;
-    let graphical = autostart::graphical(
-        std::env::var("DISPLAY").ok().as_deref(),
-        std::env::var("WAYLAND_DISPLAY").ok().as_deref(),
-    );
-    let headless = autostart::headless_here();
-    /* Under Nix the service and the tray at login are the home-manager module's (COPL-218):
-    nothing is asked or written, the end says what to add. */
+    /* Under Nix the service and the tray are the home-manager module's (COPL-218): nothing is
+    written, the end says what to add. */
     let program = std::env::current_exe().context("finding this binary")?;
     let nix = service::nix_managed(&program);
-    /* Only where there is a tray to start: it ships beside the daemon on Linux. */
-    let tray = match (
-        cfg!(target_os = "linux") && !nix,
-        autostart::find(TRAY),
-        autostart::file(TRAY),
-    ) {
-        (true, Some(_), Some(file)) => Some((ask_tray(&mut input, &mut out, graphical)?, file)),
-        _ => None,
-    };
-    let at_login = !nix && ask_autostart(&mut input, &mut out, headless)?;
     drop(input);
 
     if let Some(b) = setup::write_config(config, CLIENT, &saved, &choices)? {
         writeln!(out, "Kept the old config as {}.", b.display())?;
     }
     writeln!(out, "Wrote {}.\n", config.display())?;
-    if let Some((on, file)) = tray {
-        /* A tray somewhere it won't stay gets no entry (COPL-219): said, and setup goes on. */
-        match tray_at_login(&file, on, config, &autostart::here(TRAY)) {
-            Ok(said) => writeln!(out, "{said}")?,
-            Err(e) => writeln!(out, "{TRAY} won't start at login: {e:#}")?,
-        }
-    }
     let loaded = Config::load(config).context("reading back the config just written")?;
     let failed = check(&loaded, true).await?;
     writeln!(
@@ -128,26 +103,23 @@ pub async fn run(config: &Path, url: Option<&str>) -> Result<()> {
     }
     if nix {
         let service = service::installed();
-        let nix = NixManaged::here(&program, Some(config), graphical, headless);
+        let nix = NixManaged::here(&program, Some(config));
         write!(out, "{}", nix_ending(service.as_ref(), &nix))?;
-    } else if at_login {
-        /* Somewhere it won't stay, or no user manager: said, and the config stays written. */
-        match service::install(config, &program, true) {
-            Ok(done) => write!(out, "\n{}", crate::installed_says(&done))?,
-            Err(e) => writeln!(out, "\nThe service isn't installed: {e:#}")?,
-        }
     } else {
-        writeln!(out, "{}", by_hand_ending())?;
+        /* Somewhere it won't stay, or no user manager: said, and the config stays written. */
+        match service::install(config, &program) {
+            Ok(done) => write!(out, "\n{}", crate::installed_says(&done))?,
+            Err(e) => writeln!(out, "\nThe service isn't installed: {e:#}\n{}", without_service())?,
+        }
     }
     Ok(())
 }
 
-/// How setup ends when the daemon isn't to start at login: the ways to start it by hand.
-pub fn by_hand_ending() -> String {
+/// What to do when the service couldn't be installed: run the daemon some other way.
+pub fn without_service() -> String {
     format!(
-        "Start the daemon when you want your agents running: `{CLIENT} start` (or the Copland Daemon launcher), \
-         or `{CLIENT}` in a terminal. `{CLIENT} --install-service` makes it a service, still started by hand; \
-         `--install-service --autostart` starts it at login, for a server."
+        "Run `{CLIENT}` in a terminal, or `{CLIENT} start` for this session, until it can be: \
+         `{CLIENT} --install-service` tries again."
     )
 }
 
@@ -161,7 +133,7 @@ pub fn nix_ending(service: Option<&Service>, nix: &NixManaged) -> String {
             service::UNIT
         ),
         None => format!(
-            "This {CLIENT} is from the Nix store, so home-manager runs it as a service, and the tray at login. {}",
+            "This {CLIENT} is from the Nix store, so home-manager runs it as a service, and the tray with your session. {}",
             nix.add_module()
         ),
     }
@@ -342,58 +314,6 @@ pub fn choose(input: &mut impl BufRead, out: &mut impl Write, saved: &Saved, fou
     Ok(choices)
 }
 
-/// Whether to start the tray at login. Enter takes no (COPL-223); without a display (a server,
-/// over ssh) it says a tray has nowhere to show here.
-pub fn ask_tray(input: &mut impl BufRead, out: &mut impl Write, graphical: bool) -> Result<bool> {
-    let prompt = if graphical {
-        format!("\nStart {TRAY} (the daemon in your bar's tray) at login? [y/N] ")
-    } else {
-        format!("\nNo display here. Start {TRAY} (the daemon in a desktop's tray) at login anyway? [y/N] ")
-    };
-    yes_no(input, out, &prompt)
-}
-
-/// Whether to start the daemon at login (installing the service with `--autostart`). Enter takes
-/// no: a workstation starts it by hand. On a machine without a display or over SSH (`headless`)
-/// the question says yes is what a server wants.
-pub fn ask_autostart(input: &mut impl BufRead, out: &mut impl Write, headless: bool) -> Result<bool> {
-    let prompt = if headless {
-        "\nThis looks like a server (no display, or over SSH), where yes is usual: start the daemon at login \
-         (or boot, with lingering), so your agents run whenever it is up? [y/N] "
-    } else {
-        "\nStart the daemon at login, so your agents run whenever you are logged in? \
-         No starts it by hand, from its launcher. [y/N] "
-    };
-    yes_no(input, out, prompt)
-}
-
-/// A y/N question: Enter is no, anything but yes or no is asked again.
-fn yes_no(input: &mut impl BufRead, out: &mut impl Write, prompt: &str) -> Result<bool> {
-    loop {
-        match ask(input, out, prompt)?.to_ascii_lowercase().as_str() {
-            "" | "n" | "no" => return Ok(false),
-            "y" | "yes" => return Ok(true),
-            _ => writeln!(out, "  y or n")?,
-        }
-    }
-}
-
-/// Write the tray's autostart entry at `file` for `config` (named only when it isn't the
-/// default), or remove it. What it did, to print.
-pub fn tray_at_login(file: &Path, on: bool, config: &Path, exec: &Exec) -> Result<String> {
-    autostart::set(file, on, &autostart::TRAY_ENTRY, autostart::non_default(config), exec)?;
-    Ok(if on {
-        format!(
-            "Wrote {}: {} starts at login{}.",
-            file.display(),
-            exec.program,
-            exec.caveat.as_deref().map(|c| format!(" ({c})")).unwrap_or_default()
-        )
-    } else {
-        format!("{TRAY} won't start at login.")
-    })
-}
-
 /// A runtime answer: empty for the first found, its number in the list, or its name or program
 /// ("codex", "Claude Code", "claude"), case aside.
 pub fn pick_runtime(answer: &str, found: &[Found]) -> Result<runtime::Runtime> {
@@ -457,14 +377,12 @@ mod tests {
         let nix = NixManaged {
             program: "/nix/store/x/bin/copland-daemon".into(),
             config: None,
-            tray: true,
-            autostart: false,
             leftover: None,
         };
         let says = nix_ending(None, &nix);
         assert!(says.starts_with("This copland-daemon is from the Nix store"), "{says}");
-        assert!(says.contains("  services.copland.tray.enable = true;\n"), "{says}");
-        assert!(says.contains("  # services.copland.autostart = true;"), "{says}");
+        assert!(says.contains("  services.copland.enable = true;\n"), "{says}");
+        assert!(!says.contains("autostart"), "{says}");
         assert!(!says.contains("--install-service"), "{says}");
         let hm = Service {
             file: "/home/me/.config/systemd/user/copland-daemon.service".into(),
@@ -551,52 +469,12 @@ mod tests {
     }
 
     #[test]
-    fn asks_about_the_tray_and_the_daemon_at_login_with_no_by_default() {
-        let mut out = Vec::new();
-        assert!(!ask_tray(&mut io::Cursor::new("\n"), &mut out, true).unwrap());
-        assert!(String::from_utf8(out).unwrap().contains("[y/N]"));
-        let mut out = Vec::new();
-        assert!(!ask_tray(&mut io::Cursor::new("\n"), &mut out, false).unwrap());
-        assert!(String::from_utf8(out).unwrap().contains("No display here"));
-        assert!(ask_tray(&mut io::Cursor::new("maybe\nY\n"), &mut Vec::new(), false).unwrap());
-        assert!(!ask_tray(&mut io::Cursor::new("no\n"), &mut Vec::new(), true).unwrap());
-        assert!(ask_tray(&mut io::Cursor::new(""), &mut Vec::new(), true).is_err());
-
-        /* The daemon at login: no unless answered yes, on a workstation and a server alike. */
-        for headless in [false, true] {
-            let mut out = Vec::new();
-            assert!(!ask_autostart(&mut io::Cursor::new("\n"), &mut out, headless).unwrap());
-            let said = String::from_utf8(out).unwrap();
-            assert!(said.ends_with("[y/N] "), "{said}");
-            assert_eq!(said.contains("looks like a server"), headless, "{said}");
-            assert!(ask_autostart(&mut io::Cursor::new("what\nyes\n"), &mut Vec::new(), headless).unwrap());
-        }
-        let ending = by_hand_ending();
+    fn without_a_service_it_says_how_to_run_the_daemon() {
+        let says = without_service();
         assert!(
-            ending.contains("copland-daemon start") && ending.contains("--autostart"),
-            "{ending}"
+            says.contains("copland-daemon start") && says.contains("--install-service"),
+            "{says}"
         );
-
-        let dir = scratch("tray");
-        let file = dir.join("autostart").join(format!("{TRAY}.desktop"));
-        let exec = Exec {
-            program: "/opt/bin/copland-tray".into(),
-            caveat: None,
-            unstable: None,
-        };
-        let said = tray_at_login(&file, true, &dir.join("daemon.toml"), &exec).unwrap();
-        assert!(said.contains("/opt/bin/copland-tray starts at login"), "{said}");
-        let text = std::fs::read_to_string(&file).unwrap();
-        assert!(text.contains(&format!(
-            "Exec=/opt/bin/copland-tray --config {}\n",
-            dir.join("daemon.toml").display()
-        )));
-        assert_eq!(
-            tray_at_login(&file, false, &dir.join("daemon.toml"), &exec).unwrap(),
-            "copland-tray won't start at login."
-        );
-        assert!(!file.exists());
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

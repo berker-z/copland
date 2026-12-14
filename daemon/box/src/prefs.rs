@@ -1,6 +1,6 @@
 //! What the menu's settings and about panels do outside daemon.toml (COPL-65):
-//! starting the box, and the tray (COPL-201), at login through XDG autostart entries, and asking
-//! GitHub whether a newer box has been released.
+//! starting the box at login through an XDG autostart entry, and asking GitHub whether a newer
+//! box has been released. The tray's entry is the service install's (COPL-282).
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -14,17 +14,12 @@ use crate::APP_ID;
 
 /* Writing autostart entries is core's (`autostart`), shared with the tray's entry and setup. */
 pub use copland_daemon_core::autostart::Exec;
-use copland_daemon_core::autostart::{self, TRAY};
+use copland_daemon_core::autostart;
 use copland_daemon_core::stable::Places;
 
 /// The autostart entry this box would write or remove, for this process's environment.
 pub fn autostart_file() -> Option<PathBuf> {
     autostart::file(APP_ID)
-}
-
-/// The tray's autostart entry, which the menu's "tray at login" writes or removes.
-pub fn tray_autostart_file() -> Option<PathBuf> {
-    autostart::file(TRAY)
 }
 
 /// The box to start at login: on PATH, else this binary (see `autostart::exec`), unless that is
@@ -33,22 +28,9 @@ pub fn exec(path_var: Option<&str>, current: Option<&Path>, places: &Places) -> 
     autostart::exec(APP_ID, path_var, current, places)
 }
 
-/// The tray to start at login: on PATH, else the one beside this box.
-pub fn tray_exec(path_var: Option<&str>, current: Option<&Path>, places: &Places) -> Exec {
-    autostart::exec(TRAY, path_var, autostart::beside(current, TRAY).as_deref(), places)
-}
-
 /// Write the box's entry at `file`, or remove it.
 pub fn set_autostart(file: &Path, on: bool, config: Option<&Path>, exec: &Exec) -> Result<()> {
     autostart::set(file, on, &autostart::BOX, config, exec)
-}
-
-/// What tray at login says under Nix, where it writes nothing: the module starts the tray.
-pub const TRAY_NIX: &str = "nix's: services.copland.tray.enable = true; in home-manager, then switch";
-
-/// Write the tray's entry at `file`, or remove it.
-pub fn set_tray_autostart(file: &Path, on: bool, config: Option<&Path>, exec: &Exec) -> Result<()> {
-    autostart::set(file, on, &autostart::TRAY_ENTRY, config, exec)
 }
 
 /* ---------- newer releases ---------- */
@@ -201,17 +183,11 @@ mod tests {
     }
 
     #[test]
-    fn writes_the_box_and_the_tray_entries() {
+    fn writes_the_box_entry() {
         let dir = std::env::temp_dir().join(format!("copland-autostart-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let bin = dir.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let t = bin.join(TRAY);
-            std::fs::write(&t, "#!/bin/sh\n").unwrap();
-            std::fs::set_permissions(&t, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
         let me = bin.join(APP_ID);
         /* The scratch dir is a temporary one: these places leave temporary dirs out. */
         let p = Places {
@@ -220,21 +196,13 @@ mod tests {
         };
         let e = exec(None, Some(&me), &p);
         assert_eq!(e.program, me.display().to_string());
-        /* The tray beside this box, when PATH has none. */
-        let t = tray_exec(Some("/nonexistent"), Some(&me), &p);
-        assert_eq!((t.program, t.caveat), (bin.join(TRAY).display().to_string(), None));
-        assert_eq!(
-            tray_exec(None, Some(Path::new("/nowhere/copland-box")), &p).program,
-            TRAY
-        );
-        /* With the temporary dir counted (COPL-219): neither entry is written. */
+        /* With the temporary dir counted (COPL-219): no entry is written. */
         let temp = Places {
             temp: vec![dir.clone()],
             ..p.clone()
         };
         let refused = dir.join("refused.desktop");
         assert!(set_autostart(&refused, true, None, &exec(None, Some(&me), &temp)).is_err());
-        assert!(set_tray_autostart(&refused, true, None, &tray_exec(None, Some(&me), &temp)).is_err());
         assert!(!refused.exists());
 
         let file = dir.join("autostart").join(format!("{APP_ID}.desktop"));
@@ -247,14 +215,6 @@ mod tests {
         )));
         set_autostart(&file, false, None, &e).unwrap();
         assert!(!file.exists());
-
-        let tray = dir.join("autostart").join(format!("{TRAY}.desktop"));
-        set_tray_autostart(&tray, true, None, &tray_exec(None, Some(&me), &p)).unwrap();
-        let text = std::fs::read_to_string(&tray).unwrap();
-        assert!(text.contains(&format!("Exec={}\n", bin.join(TRAY).display())));
-        assert!(text.contains("tray at login"));
-        set_tray_autostart(&tray, false, None, &e).unwrap();
-        assert!(!tray.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
