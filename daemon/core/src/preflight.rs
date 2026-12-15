@@ -1,10 +1,11 @@
 //! Preflight (COPL-161): whether this machine can run its agents, checked before a run finds out.
 //!
-//! Seven kinds of check, each a [`Check`] with a status, a one-line detail and, when there is a way
+//! Eight kinds of check, each a [`Check`] with a status, a one-line detail and, when there is a way
 //! out, a [`Fix`]:
 //!
 //! - each runtime the agents start is on PATH and logged in (`claude auth status`, `codex login status`);
 //! - each Claude Code command streams its steps (`--output-format stream-json --verbose`, COPL-312);
+//! - each Claude Code `command` allows every Copland tool its runs are told to use (COPL-317);
 //! - git is there and has a name and an email to commit as (global or system config);
 //! - git can reach GitHub over https without asking: its credential helper has a login for github.com;
 //! - `code_dir` is there (or can be made), is writable, and a git worktree can be made in it;
@@ -216,6 +217,7 @@ pub async fn run(config: &Config) -> Vec<Check> {
     );
     let mut checks = runtimes;
     checks.extend(config.agents.iter().filter_map(steps));
+    checks.extend(config.agents.iter().filter_map(tools));
     for mut c in [git, github, code] {
         if !coding && c.status == Status::Fail {
             c.status = Status::Warn;
@@ -275,6 +277,29 @@ pub fn steps(agent: &AgentConfig) -> Option<Check> {
         .with_fix(Fix::manual(format!(
             "add `{STREAM_FLAGS}` to {} in daemon.toml (in place of `--output-format json`), then restart the daemon",
             quiet.join(" and ")
+        )))
+    })
+}
+
+/// A warning for an agent whose Claude Code `command` leaves a tool its runs are told to use out
+/// of `--allowedTools` (COPL-317): a `daemon.toml` from before message runs could answer has no
+/// `send_message`, so those runs read their messages and can't reply. The fix names the tools to
+/// add, since setup writes them only into new configs. None when nothing is missing.
+pub fn tools(agent: &AgentConfig) -> Option<Check> {
+    if Runtime::detect(&agent.command) != Runtime::ClaudeCode {
+        return None;
+    }
+    let missing = crate::runtime::missing_tools(&agent.command);
+    (!missing.is_empty()).then(|| {
+        let names: Vec<&str> = missing.iter().map(|t| t.trim_start_matches("mcp__copland__")).collect();
+        let quoted: Vec<String> = missing.iter().map(|t| format!("\"{t}\"")).collect();
+        Check::warn(
+            format!("tools @{}", agent.handle),
+            format!("command's --allowedTools leaves out {}: its runs can't use them", names.join(", ")),
+        )
+        .with_fix(Fix::manual(format!(
+            "add `{},` to command's --allowedTools in daemon.toml, then restart the daemon",
+            quoted.join(", ")
         )))
     })
 }
@@ -1570,5 +1595,43 @@ mod tests {
         /* Another runtime isn't Claude Code's to warn about. */
         agent.command = argv(&["hermes", "run"]);
         assert_eq!(steps(&agent), None);
+    }
+
+    /// COPL-317: a Claude Code `command` from before message runs could answer is warned about,
+    /// naming the tools it leaves out and the line to add.
+    #[test]
+    fn a_claude_command_without_the_message_tools_is_warned_about() {
+        let argv = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let mut old = argv(&["claude", "-p", "{prompt}", "--permission-mode", "dontAsk", "--allowedTools"]);
+        old.extend(crate::runtime::COPLAND_TOOLS[..14].iter().map(|t| format!("mcp__copland__{t}")));
+        let mut agent = AgentConfig {
+            url: "http://127.0.0.1:9".into(),
+            handle: "me/dev".into(),
+            token: crate::config::Secret::new("cpl_x"),
+            command: crate::runtime::Runtime::ClaudeCode.command(),
+            workdir: std::env::temp_dir(),
+            client: "test".into(),
+            code_command: None,
+            writable: Vec::new(),
+            runtime: Runtime::ClaudeCode,
+            code_dir: "/tmp/copland-code".into(),
+            max_runs: 1,
+            account: None,
+        };
+        assert_eq!(tools(&agent), None, "setup's own command allows them all");
+        agent.command = old;
+        let c = tools(&agent).unwrap();
+        assert_eq!(c.status, Status::Warn);
+        assert_eq!(c.name, "tools @me/dev");
+        assert_eq!(
+            c.detail,
+            "command's --allowedTools leaves out claim_message, release_message, send_message: its runs can't use them"
+        );
+        assert!(c.fix.unwrap().description.contains(
+            r#"add `"mcp__copland__claim_message", "mcp__copland__release_message", "mcp__copland__send_message",` to command's --allowedTools"#
+        ));
+        /* Another runtime isn't Claude Code's to warn about. */
+        agent.command = argv(&["codex", "--allowedTools"]);
+        assert_eq!(tools(&agent), None);
     }
 }
