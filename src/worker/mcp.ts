@@ -620,7 +620,7 @@ function spentSummary(s: Spent) {
 }
 
 /** A task the way an assistant wants to read it: names and keys, not ids. */
-function summarize(detail: BoardDetail, task: Task, origin: string) {
+function summarize(detail: BoardDetail, task: Task) {
   const person = (id: string) => {
     const user = detail.members.find((m) => m.user.id === id)?.user;
     return user ? `@${user.handle}` : id;
@@ -666,7 +666,6 @@ function summarize(detail: BoardDetail, task: Task, origin: string) {
     /* What its own runs cost (COPL-71); a parent's subtree is on progress. */
     ...(task.spent ? { spent: spentSummary(task.spent) } : {}),
     comments: task.commentCount,
-    url: `${origin}${taskPath(task.key)}`,
   };
 }
 
@@ -1002,7 +1001,7 @@ const TOOLS: Tool[] = [
       const tasks = detail.tasks
         .filter((t) => args.include_closed === true || statusOf(detail, t) === "open")
         .sort(byDue)
-        .map((t) => summarize(detail, t, ctx.origin));
+        .map((t) => summarize(detail, t));
       return { ...boardOverview(detail), tasks };
     },
   },
@@ -1010,7 +1009,7 @@ const TOOLS: Tool[] = [
     name: "list_tasks",
     title: "List tasks",
     description:
-      "Find tasks. Defaults to open tasks on every board you are on, soonest due first (undated last), 50 at most. Returns { total, tasks: [summary] } where a summary has key, title, board, stage, category (the stage's: backlog|todo|active|blocked|done|cancelled), status (open|done|cancelled), priority, level (always), then start, due, overdue, assignees and labels only when set (an unset one is absent, not null or []), planning fields (parent, depends_on, children: a count) when set, progress { done, total, spent? } on a task with children (its leaf tasks at any depth, not the stories or milestones between them: total leaves out cancelled ones, done counts those in a done stage, so all cancelled is 0/0; spent is what the runs on it and on everything under it cost), spent { runs, resumed?, from_handoff?, cost_usd, tokens { input, output, cache_read, cache_write }, turns, minutes } when runs on the task itself reported what they cost (each run counts toward the first task it claimed), claimed_by, run and run_kind (supervised or interactive) when a run is on it right now (claim_task), code (branches and PRs naming it, on a board with a GitHub repo connected: pr and title or branch, repo, state open|draft|merged|closed, ci success|failure|pending when reported, drift clean|behind|recheck|revalidated on an open PR (see the drift tool), url) when there is any, overlap [{ key, files }] on an open task when other open tasks on its board have changed some of the same files (files: how many; the overlap tool says which), review_first when a person merges its PR rather than the agent (on a story also when one of its open tasks has it, named in review_held_by: the story's one PR waits for a person then), comment count and url (the task's own link: its board with the task open). Filters combine. parent lists a task's direct children; under lists everything below it at any depth (its children, their children and so on, not the task itself), which is how to see what is left of an epic. Both refuse a key that is on none of your boards. status still applies, so pass status: \"all\" to include closed work under a task.",
+      "Find tasks. Defaults to open tasks on every board you are on, soonest due first (undated last), 50 at most. Returns { total, tasks: [summary] } where a summary has key, title, board, stage, category (the stage's: backlog|todo|active|blocked|done|cancelled), status (open|done|cancelled), priority, level (always), then start, due, overdue, assignees and labels only when set (an unset one is absent, not null or []), planning fields (parent, depends_on, children: a count) when set, progress { done, total, spent? } on a task with children (its leaf tasks at any depth, not the stories or milestones between them: total leaves out cancelled ones, done counts those in a done stage, so all cancelled is 0/0; spent is what the runs on it and on everything under it cost), spent { runs, resumed?, from_handoff?, cost_usd, tokens { input, output, cache_read, cache_write }, turns, minutes } when runs on the task itself reported what they cost (each run counts toward the first task it claimed), claimed_by, run and run_kind (supervised or interactive) when a run is on it right now (claim_task), code (branches and PRs naming it, on a board with a GitHub repo connected: pr and title or branch, repo, state open|draft|merged|closed, ci success|failure|pending when reported, drift clean|behind|recheck|revalidated on an open PR (see the drift tool), url) when there is any, overlap [{ key, files }] on an open task when other open tasks on its board have changed some of the same files (files: how many; the overlap tool says which), review_first when a person merges its PR rather than the agent (on a story also when one of its open tasks has it, named in review_held_by: the story's one PR waits for a person then), and comment count. A summary carries no link to the task: get_task has it. Filters combine. parent lists a task's direct children; under lists everything below it at any depth (its children, their children and so on, not the task itself), which is how to see what is left of an epic. Both refuse a key that is on none of your boards. status still applies, so pass status: \"all\" to include closed work under a task.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1102,7 +1101,7 @@ const TOOLS: Tool[] = [
       return {
         total: rows.length,
         ...(rows.length > limit ? { showing: limit } : {}),
-        tasks: rows.slice(0, limit).map(({ d, t }) => summarize(d, t, ctx.origin)),
+        tasks: rows.slice(0, limit).map(({ d, t }) => summarize(d, t)),
       };
     },
   },
@@ -1110,7 +1109,7 @@ const TOOLS: Tool[] = [
     name: "get_task",
     title: "Get a task",
     description:
-      `One task in full: everything list_tasks returns (code and overlap included), plus run_now when a run of yours (or, for a person, of one of their agents) holds it: { run, step (its current step in a line, \"edit src/x.ts\"), step_at, steps_reported false when its launcher can't report steps, stuck (true when on the same step ${STEP_STUCK_MS / 60_000} minutes, or a launched run that reports steps with none ${NO_STEP_STUCK_MS / 60_000} minutes after it started), cost_so_far { cost_usd, turns } when its launcher said, steps (its last ${STEPS_KEPT}, newest first, each \"<time> <step>\") }; then the brief (markdown),` +
+      `One task in full: everything list_tasks returns (code and overlap included), plus url (the task's own link: its board with the task open), run_now when a run of yours (or, for a person, of one of their agents) holds it: { run, step (its current step in a line, \"edit src/x.ts\"), step_at, steps_reported false when its launcher can't report steps, stuck (true when on the same step ${STEP_STUCK_MS / 60_000} minutes, or a launched run that reports steps with none ${NO_STEP_STUCK_MS / 60_000} minutes after it started), cost_so_far { cost_usd, turns } when its launcher said, steps (its last ${STEPS_KEPT}, newest first, each \"<time> <step>\") }; then the brief (markdown),` +
       " created and updated times, its children (when it has any), and the comment thread (oldest first: by, at, text, edited when it was, kind \"handoff\" for a run's handoff and \"drift\" for Copland's drift notice (by Copland), and images [{ name, url }] when the comment has any; the url opens for a board member signed in to Copland). Use a key like CPL-12.",
     inputSchema: { type: "object", properties: { task: TASK }, required: ["task"], additionalProperties: false },
     annotations: { readOnlyHint: true },
@@ -1126,7 +1125,9 @@ const TOOLS: Tool[] = [
       ]);
       const children = detail.tasks.filter((t) => t.parentId === task.id);
       return {
-        ...summarize(detail, task, ctx.origin),
+        ...summarize(detail, task),
+        /* Only here, where someone asks for the link (COPL-315): a list would repeat it on every task. */
+        url: `${ctx.origin}${taskPath(task.key)}`,
         ...(held?.run ? { run_now: { run: held.run.short, ...runNow(held.run), steps: [...held.run.steps].reverse().map((s) => `${s.at} ${stepLine(s)}`) } } : {}),
         brief: task.brief,
         created: task.createdAt,
@@ -1204,7 +1205,7 @@ const TOOLS: Tool[] = [
         }
       }
       /* The summary names parents and dependencies by key: read them against a board that includes the new task. */
-      return { created: summarize({ ...detail, tasks: [...detail.tasks, task] }, task, ctx.origin), ...alsoMoved(detail, moved) };
+      return { created: summarize({ ...detail, tasks: [...detail.tasks, task] }, task), ...alsoMoved(detail, moved) };
     },
   },
   {
@@ -1348,7 +1349,7 @@ const TOOLS: Tool[] = [
       }
       if (!Object.keys(fields).length) return "Nothing to change.";
       const updated = await ctx.call<TaskWrite>("PATCH", `/api/tasks/${task.id}`, fields);
-      return { updated: summarize(detail, updated, ctx.origin), ...alsoMoved(detail, updated.alsoMoved) };
+      return { updated: summarize(detail, updated), ...alsoMoved(detail, updated.alsoMoved) };
     },
   },
   {
@@ -1367,7 +1368,7 @@ const TOOLS: Tool[] = [
       const { detail, task } = await loadTask(ctx, args.task);
       const stage = resolveStage(detail.stages, args.stage);
       const moved = await ctx.call<TaskWrite>("PATCH", `/api/tasks/${task.id}`, { stageId: stage.id });
-      return { moved: summarize(detail, moved, ctx.origin), ...alsoMoved(detail, moved.alsoMoved) };
+      return { moved: summarize(detail, moved), ...alsoMoved(detail, moved.alsoMoved) };
     },
   },
   {
@@ -1487,7 +1488,7 @@ const TOOLS: Tool[] = [
         throw new Error(`Not claimed (${error.code}): ${error.message}. ${CLAIM_REFUSED[error.code as ClaimRefusal]}`);
       }
       return {
-        claimed: summarize(detail, claimed, ctx.origin),
+        claimed: summarize(detail, claimed),
         ...alsoMoved(detail, claimed.alsoMoved),
         /* COPL-305: how this kind of code work is done and finished, so a chat session needn't dig it out of the guide. */
         ...(claimed.work ? { work: { role: claimed.work.role, integrate: claimed.work.integrate }, rules: claimed.work.rules } : {}),
@@ -1504,7 +1505,7 @@ const TOOLS: Tool[] = [
     async run(args, ctx) {
       const { detail, task } = await loadTask(ctx, args.task);
       const released = await ctx.call<Task>("DELETE", `/api/tasks/${task.id}/claim`);
-      return { released: summarize(detail, released, ctx.origin) };
+      return { released: summarize(detail, released) };
     },
   },
   {
@@ -1715,7 +1716,7 @@ const TOOLS: Tool[] = [
           .sort((a, b) => byDue(a.t, b.t));
       const mine = openOf(work.mine);
       const group = (test: (due: string | null) => boolean) =>
-        mine.filter(({ t }) => test(t.dueDate)).map(({ d, t }) => summarize(d, t, ctx.origin));
+        mine.filter(({ t }) => test(t.dueDate)).map(({ d, t }) => summarize(d, t));
       return {
         date: day,
         overdue: group((due) => due !== null && due < day),
@@ -1723,7 +1724,7 @@ const TOOLS: Tool[] = [
         this_week: group((due) => due !== null && due > day && due <= week),
         later: group((due) => due !== null && due > week),
         no_date: group((due) => due === null),
-        ...(agent ? {} : { delegated: openOf(work.delegated).map(({ d, t }) => summarize(d, t, ctx.origin)) }),
+        ...(agent ? {} : { delegated: openOf(work.delegated).map(({ d, t }) => summarize(d, t)) }),
       };
     },
   },

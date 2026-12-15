@@ -2,11 +2,11 @@
    Task summaries leave out what says nothing (COPL-313): summarize() in
    src/worker/mcp.ts sends start, due and assignees only when set, never
    start: null, due: null or assignees: []. Counts stay: comments: 0 is an
-   answer.
+   answer. The task's url is on get_task alone (COPL-315).
    ----------------------------------------------------------------------------
    Run: npm run check. The routes run for real (checks/worker.ts) on the
-   migrations in an in-memory node:sqlite, and get_task, list_tasks and
-   create_task through handleMcp on them.
+   migrations in an in-memory node:sqlite, and get_task, list_tasks, get_board,
+   my_work and the writes through handleMcp on them.
    ========================================================================== */
 
 import { d1, sqlite } from "./worker.ts";
@@ -15,6 +15,7 @@ import type { ApiCall } from "../src/worker/mcp.ts";
 
 const { Changes } = await import("../src/worker/live.ts");
 const { getTask, patchTask, postTask } = await import("../src/worker/routes/tasks.ts");
+const { getMyWork } = await import("../src/worker/routes/work.ts");
 const { getBoard, getBoards } = await import("../src/worker/routes/boards.ts");
 const { getComments } = await import("../src/worker/routes/comments.ts");
 const { CallError, handleMcp } = await import("../src/worker/mcp.ts");
@@ -48,6 +49,7 @@ const api: ApiCall = async <T>(method: string, path: string, body?: unknown): Pr
     if (method === "GET" && path === "/api/boards") res = await getBoards(env, sam);
     else if (method === "GET" && (m = /^\/api\/boards\/([^/?]+)$/.exec(path))) res = await getBoard(env, sam, m[1]);
     else if (method === "POST" && (m = /^\/api\/boards\/([^/]+)\/tasks$/.exec(path))) res = await postTask(r(body), env, sam, m[1], changes);
+    else if (method === "GET" && path === "/api/tasks/mine") res = await getMyWork(env, sam);
     else if (method === "GET" && (m = /^\/api\/tasks\/([^/?]+)$/.exec(path))) res = await getTask(env, sam, m[1]);
     else if (method === "GET" && (m = /^\/api\/tasks\/([^/]+)\/comments$/.exec(path))) res = await getComments(env, sam, m[1]);
     else if (method === "PATCH" && (m = /^\/api\/tasks\/([^/]+)$/.exec(path))) res = await patchTask(r(body), env, sam, m[1], changes);
@@ -95,6 +97,18 @@ const listed = (await tool("list_tasks", {})).tasks as Array<Record<string, unkn
 const another = listed.find((s) => s.title === "another");
 t("list_tasks leaves them out of an unset task", !!another && !("start" in another) && !("due" in another) && !("assignees" in another));
 t("and keeps them on a set one", listed.some((s) => s.title === "bare" && s.due === "2026-02-03"));
+
+/* The task's link (COPL-315): only get_task has it, where someone asks for it. */
+t("get_task has the task's url", bare.url === `https://x.test/b/BB?task=${created.key}`);
+t("list_tasks' summaries carry no url", listed.length > 0 && listed.every((s) => !("url" in s)));
+t("nor create_task's", !("url" in created));
+const updated = (await tool("update_task", { task: created.key, title: "bare again" })).updated as Record<string, unknown>;
+t("nor update_task's", !!updated && !("url" in updated));
+const boardTasks = (await tool("get_board", { board: "BB" })).tasks as Array<Record<string, unknown>>;
+t("nor get_board's", boardTasks.length > 0 && boardTasks.every((s) => !("url" in s)));
+const work = await tool("my_work", {});
+const worked = Object.values(work).flatMap((v) => (Array.isArray(v) ? (v as Array<Record<string, unknown>>) : []));
+t("nor my_work's", worked.length > 0 && worked.every((s) => !("url" in s)));
 
 /* --------------------------------------------------------------- report -- */
 
