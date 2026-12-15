@@ -104,7 +104,7 @@ export function queuedRule(run: RunKind, on: string): string {
 function finishing(r: RulesInput, lockBy: string, land: string): string[] {
   return [
     `Commit. Then take the merge lock: merge_lock { task: ${lockBy} }, and hold it until your work has landed (${minutes(MERGE_LOCK_MAX_MS)} minutes at most). Do what needs no merge before you take it. ${queuedRule(r.run, lockBy)}`,
-    "`git fetch`. If main moved since your base (`git log --oneline <base>..origin/main`), bring it in (`git merge origin/main`), read what changed (`git diff <base> origin/main`), above all where your work touches it, re-check your work against it, rerun the checks, and say in a line on the task what moved and what you re-checked.",
+    "`git fetch`. If main moved since your base (`git log --oneline <base>..origin/main`), bring it in (`git merge origin/main`), read what changed (`git diff <base> origin/main`), above all where your work touches it, re-check your work against it, and say in a line on the task what moved and what you re-checked. Then run the full checks, whether main moved or not: this is their one run, on the work as it lands. Commits before it need none; a single check or test while you code is fine.",
     "Read the task again (get_task) and deal with what came in on its thread: a question or a change of course from the owner comes first. Never land work the thread has just questioned; if you can't tell what it wants, comment with an @mention and move the task to blocked.",
     land,
   ];
@@ -148,7 +148,7 @@ export function workRules(r: RulesInput): string {
   if (r.role === "worker") {
     const land = pr
       ? `Push, open a PR (\`gh pr create --base main\`) with \`Fixes ${r.key}\` in its body, and wait for CI to go green. ${CHECK} Then merge at once (\`gh pr merge <n> --merge --delete-branch\`) and release the lock (merge_lock { task: ${r.key}, action: release }). The merge closes ${r.key}; don't move it yourself.`
-      : `Run the checks. ${CHECK} Then land it by fast-forwarding main (\`git push origin HEAD:main\`; git refuses once main has moved: go back to the fetch), release the lock (merge_lock { task: ${r.key}, action: release }), and move ${r.key} to done yourself.`;
+      : `${CHECK} Then land it by fast-forwarding main (\`git push origin HEAD:main\`; git refuses once main has moved: go back to the fetch), release the lock (merge_lock { task: ${r.key}, action: release }), and move ${r.key} to done yourself.`;
     return tail([
       `**Rules for ${r.key}:** a lone code task on ${r.repo}, landed ${pr ? "through its own pull request" : "by fast-forwarding main (no pull requests)"}. Work on a branch named after it, the key lowercased first (\`${r.key.toLowerCase()}-short-title\`), from main as it was when you started: that commit is your base. ${TESTS}`,
       `Finish in this order:\n${numbered(finishing(r, r.key, land))}`,
@@ -161,11 +161,11 @@ export function workRules(r: RulesInput): string {
   if (r.role === "lane") {
     const order = `Take its open tasks (list_tasks { parent: ${r.key} }) in order: after the tasks each depends on, then as they stand on the board. With none, plan them first in one publish_plan { parent: ${r.key}, tasks }, in the order they are done, depends_on where one needs another's result (they get the story's assignee), then do them in this run.`;
     const each = pr
-      ? `One branch for the whole story, named after it (\`${r.key.toLowerCase()}-short-title\`): make it from origin/main as it is now for the first task (\`git fetch\`, \`git switch -c <branch> origin/main\`) and stay on it. For each task: claim_task it, do it, commit (every message naming that task's key) and push before you claim the next. A task opens no PR of its own, and stays active once pushed: it closes when the story's PR merges. ${TESTS}`
+      ? `One branch for the whole story, named after it (\`${r.key.toLowerCase()}-short-title\`): make it from origin/main as it is now for the first task (\`git fetch\`, \`git switch -c <branch> origin/main\`) and stay on it. For each task: claim_task it, do it, commit (every message naming that task's key) and push before you claim the next, with no full checks per task: they run once, for the story, before its PR. A task opens no PR of its own, and stays active once pushed: it closes when the story's PR merges. ${TESTS}`
       : `Each task gets its own branch, named after it, from origin/main as it is when that task starts. For each task: claim_task it, do it, and land it on main by fast-forward as below, moving it to done, before you start the next. ${TESTS}`;
     const land = pr
       ? `Once the last task is pushed: open the story's one PR (\`gh pr create --base main\`) with a closing keyword for each of its tasks and for ${r.key} in its body (\`Fixes A-1, fixes A-2, fixes ${r.key}\`), and wait for CI to go green. ${CHECK} Then merge it once, with a merge commit (\`gh pr merge <n> --merge --delete-branch\`), and release the lock (merge_lock { task: ${r.key}, action: release }). That merge closes every task it names and the story.`
-      : `Run the checks. ${CHECK} Then fast-forward main (\`git push origin HEAD:main\`; refused once main moved: go back to the fetch), release the lock (merge_lock { task: ${r.key}, action: release }), and move the task to done.`;
+      : `${CHECK} Then fast-forward main (\`git push origin HEAD:main\`; refused once main moved: go back to the fetch), release the lock (merge_lock { task: ${r.key}, action: release }), and move the task to done.`;
     return tail([
       `**Rules for ${r.key}:** a story, which you run as a lane on ${r.repo}: its tasks one after another, in one worktree, ${pr ? "landing as one pull request" : "each landed on main by fast-forward (no pull requests)"}. Leave ${r.key} open: it closes when its tasks are done. ${order}`,
       each,
@@ -181,7 +181,7 @@ export function workRules(r: RulesInput): string {
     const story = r.story ?? "its story";
     return tail([
       pr
-        ? `**Rules for ${r.key}:** a task of story ${story}, whose lane does its tasks on one branch, landing as one pull request. Do it on the story's branch (named after ${story}, made from origin/main for its first task), commit with every message naming ${r.key}, and push before you claim the next task. It opens no PR of its own, and stays active once pushed: it closes when the story's PR merges. The rules ${story}'s claim returned say how the story finishes. ${TESTS}`
+        ? `**Rules for ${r.key}:** a task of story ${story}, whose lane does its tasks on one branch, landing as one pull request. Do it on the story's branch (named after ${story}, made from origin/main for its first task), commit with every message naming ${r.key}, and push before you claim the next task, with no full checks of its own: they run once, for the story. It opens no PR of its own, and stays active once pushed: it closes when the story's PR merges. The rules ${story}'s claim returned say how the story finishes. ${TESTS}`
         : `**Rules for ${r.key}:** a task of story ${story}, on ${r.repo} (no pull requests). Do it on its own branch from origin/main as it is now, land it by fast-forwarding main under the merge lock taken by ${story} (merge_lock { task: ${story} }, then the pre-merge check), and move it to done before you start the next. ${TESTS}`,
       reviewRule({ ...r, story }, pr ? "the story's PR" : "it"),
       SCREENSHOTS,

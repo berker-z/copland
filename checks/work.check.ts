@@ -86,16 +86,22 @@ t("a lone task on GitHub is a worker's, through a PR", lone?.role === "worker" &
 t("its rules name it, the merge lock, the check, the PR closing it", !!lone && ["BB-1", "merge_lock { task: BB-1 }", "action: check", "Fixes BB-1", "gh pr merge"].every((s) => lone.rules.includes(s)));
 t("they say review_first is off and what then", !!lone?.rules.includes("review_first is off"));
 t("a supervised run is told to hand off when queued, and that its turn is its run", !!lone?.rules.includes("finish_run { status: completed, handoff: true }") && !!lone.rules.includes("Your run ends when your turn does"));
+t(
+  "the checks run once, after the fetch, whether main moved or not, and not again in the main-moved branch",
+  !!lone && lone.rules.includes("Then run the full checks, whether main moved or not: this is their one run, on the work as it lands. Commits before it need none") && !lone.rules.includes("rerun the checks"),
+);
 t("a lone task gets no handoff format", !lone?.rules.includes("## Handoff"));
 
 const story = await work("story");
 t("a story is a lane, through one PR", story?.role === "lane" && story.integrate === "pr");
 t("its rules have the story's branch, the one PR closing every task, the merge commit, the handoff", !!story && ["bb-2-short-title", "fixes BB-2", "--merge", "## Handoff", "list_tasks { parent: BB-2 }", "publish_plan { parent: BB-2, tasks }"].every((s) => story.rules.includes(s)));
+t("a lane runs the checks once for the story, not per task", !!story?.rules.includes("with no full checks per task: they run once, for the story, before its PR") && story.rules.split("run the full checks").length === 2);
 t("a story with a review_first task says a person merges its PR", !!story?.rules.includes("review_first is set on this story's work"));
 
 const taskOf = await work("a");
 t("a task of my story is the lane's", taskOf?.role === "lane_task" && !!taskOf.rules.includes("story BB-2") && !!taskOf.rules.includes("opens no PR of its own"));
 const theirs = await work("x");
+t("a lane's task runs no full checks of its own", !!taskOf?.rules.includes("with no full checks of its own: they run once, for the story"));
 t("a task of a story that isn't mine is a lone worker's, as the daemon runs it", theirs?.role === "worker");
 const epic = await work("epic");
 t("an epic is led, not coded, with no word of a turn to move work back", epic?.role === "lead" && !!epic.rules.includes("planned, not coded") && !epic.rules.includes("Your run ends"));
@@ -108,6 +114,7 @@ t("a review_first task is told to stop at its PR for a person", !!reviewed?.rule
 const plain = await work("g");
 t("a task on a plain git remote lands by fast-forward and is moved to done", plain?.role === "worker" && plain.integrate === "fast_forward" && !!plain.rules.includes("git push origin HEAD:main") && !plain.rules.includes("gh pr"));
 const plainStory = await work("gs");
+t("a fast-forward landing runs the checks in the finishing steps only, once", !!plain && plain.rules.split("run the full checks").length === 2 && !plain.rules.includes("Run the checks."));
 t("a story there lands each task on main", plainStory?.role === "lane" && plainStory.integrate === "fast_forward" && !plainStory.rules.includes("gh pr create"));
 
 t("a task on a board without code gets no rules", (await work("n")) === undefined);
