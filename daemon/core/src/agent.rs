@@ -1981,9 +1981,12 @@ impl RunCtx {
         let short = started.run.short.clone();
         self.update(|s| s.run_started(&short, &key));
 
+        /* What the claim gave back, quoted in the prompt (COPL-306): the task, what woke the run, its rules. */
+        let mut claimed = None;
         let brief = match self.api.claim(&started.secret, &wake.task_id).await {
             Ok(task) => {
                 tracing::info!(run = %short, task = %task.key, "claimed");
+                claimed = Some(runner::Claimed::of(&task, &wake.said));
                 Brief::Work
             }
             Err(e @ ApiError::Status { .. }) if e.is_refusal() => match refused(e.code(), &wake) {
@@ -2083,6 +2086,7 @@ impl RunCtx {
                 task_key: &key,
                 brief,
                 messages: &[],
+                claimed: claimed.as_ref(),
                 state_dir: &self.paths.state_dir,
                 runtime_dir: &self.paths.runtime_dir,
                 workspace: workspace.as_ref(),
@@ -2369,6 +2373,7 @@ impl RunCtx {
             commented: true,
             resume: false,
             ready: None,
+            said: Vec::new(),
         };
         let n = batch.len();
         tracing::info!(messages = n, "waking for {n} message(s)");
@@ -2426,6 +2431,7 @@ impl RunCtx {
                 task_key: MESSAGES,
                 brief: Brief::Message,
                 messages: &claimed,
+                claimed: None,
                 state_dir: &self.paths.state_dir,
                 runtime_dir: &self.paths.runtime_dir,
                 workspace: None,

@@ -93,7 +93,7 @@ t("a task of my story is the lane's", taskOf?.role === "lane_task" && !!taskOf.r
 const theirs = await work("x");
 t("a task of a story that isn't mine is a lone worker's, as the daemon runs it", theirs?.role === "worker");
 const epic = await work("epic");
-t("an epic is led, not coded", epic?.role === "lead" && !!epic.rules.includes("planned, not coded"));
+t("an epic is led, not coded, with no word of a turn to move work back", epic?.role === "lead" && !!epic.rules.includes("planned, not coded") && !epic.rules.includes("Your run ends"));
 t("so is a task with children", (await work("big"))?.role === "lead");
 t("a milestone gets no rules", (await work("mile")) === undefined);
 const reviewed = await work("reviewed");

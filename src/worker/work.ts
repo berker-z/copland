@@ -180,11 +180,12 @@ export function workRules(r: RulesInput): string {
     ]);
   }
 
-  return tail([
+  /* No word of the turn: a lead plans and leaves its task open, so there is nothing to move back. */
+  return [
     `**Rules for ${r.key}:** planned, not coded. Read ${r.repo} to see what the work touches, then plan it into children on the board (create_task with parent set), never as a list in a brief. Leave ${r.key} open: it closes when its children are done.`,
     "An epic is planned as stories, which are lanes: tasks that touch the same files go in the same story, stories that share no files run side by side, and a story that needs another's result depends_on it. Under each story, its tasks (level task), each a commit or a few, in the order they are to be done, by depends_on where one starts from another's result. A task with children is planned the same way, into tasks (or stories, when they split into lanes).",
     "Assign each story and its tasks to one principal, yourself or whoever should do them: assigned work in a todo stage starts by itself, a story as one run. Never set review_first on a child. Check overlap between stories (the overlap tool) and sequence, merge or leave them. What a child has to act on goes into its brief.",
-  ]);
+  ].join("\n\n");
 }
 
 /**

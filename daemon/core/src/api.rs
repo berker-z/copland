@@ -85,6 +85,9 @@ pub struct InboxItem {
     /// For a message (kind "message"); missing from a server older than COPL-106.
     #[serde(default)]
     pub message: Option<InboxMessage>,
+    /// For a mention or a new comment: the comment's text as it is now (COPL-306 quotes it).
+    #[serde(default)]
+    pub comment: Option<String>,
     pub created_at: String,
     pub read_at: Option<String>,
 }
@@ -126,6 +129,9 @@ pub struct Task {
     pub key: String,
     pub board_id: String,
     pub title: String,
+    /// Markdown: what the work is (COPL-306 quotes it in the prompt).
+    #[serde(default)]
+    pub brief: String,
     pub updated_at: String,
     pub completed_at: Option<String>,
     /// epic, story, task or milestone (always set since COPL-85; None from an older server).
