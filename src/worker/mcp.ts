@@ -324,6 +324,8 @@ async function answer(raw: unknown, ctx: Ctx, onClient: (name: string) => Promis
  * schema, then the tool, which reaches the app through `ctx.call`. A refused
  * or invalid action is the tool's answer (isError), not a failure. What
  * /mcp's tools/call runs, and what Desk's model calls (desk.ts, COPL-253).
+ * A result is compact JSON, no indentation: every client pays for it in
+ * tokens on each later turn (COPL-298). A string (the guide) goes as is.
  */
 export async function runTool(name: string, rawArgs: unknown, ctx: ToolContext): Promise<{ text: string; isError: boolean }> {
   const tool = TOOLS.find((t) => t.name === name);
@@ -332,7 +334,7 @@ export async function runTool(name: string, rawArgs: unknown, ctx: ToolContext):
   if (problems.length) return { text: `${name}: ${problems.join(" ")}`, isError: true };
   try {
     const result = await tool.run(rawArgs as Record<string, unknown>, ctx);
-    return { text: typeof result === "string" ? result : JSON.stringify(result, null, 2), isError: false };
+    return { text: typeof result === "string" ? result : JSON.stringify(result), isError: false };
   } catch (error) {
     return { text: error instanceof Error ? error.message : String(error), isError: true };
   }
