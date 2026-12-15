@@ -146,6 +146,15 @@ t(
     !guideFn.includes("two or three lines"),
 );
 
+/* Tool descriptions say what a tool does, returns and refuses (COPL-309), and don't re-teach what Copland enforces. */
+const describe = (name: string) => toolSource.get(name)?.match(/description:\s*([`"])([\s\S]*?)\1,\s*\n\s*inputSchema/)?.[2] ?? "";
+const reteaching = [...tools].filter((n) =>
+  /see the guide|the guide's [A-Z]|parents follow|follows its children|three dead runs|strike|quiet minutes|lapses after/i.test(describe(n)),
+);
+t(`no tool description points to the guide's sections or re-teaches leases, strikes or parents${reteaching.length ? `: ${reteaching.join(", ")}` : ""}`, reteaching.length === 0);
+const long = ["claim_task", "finish_run", "merge_lock", "heartbeat", "send_message", "inbox", "claim_message", "release_task"].filter((n) => !describe(n) || describe(n).length > 1200);
+t(`the descriptions that re-taught the guide stay short${long.length ? `: ${long.join(", ")}` : ""}`, long.length === 0);
+
 /* The rules a claim returns (COPL-305) carry what the guide's Code, Stories,
    Leading, Merging and Handoffs sections said, read as text from work.ts. */
 const work = readFileSync("src/worker/work.ts", "utf8");
