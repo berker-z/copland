@@ -170,7 +170,8 @@ const asDesk = (name: string, args: Record<string, unknown>) =>
   asVia("Desk", () => runTool(name, args, { viewer: deskAs, call: caller(deskAs), origin: "https://x.test" }));
 
 const moved = await asDesk("move_task", { task: "NEW-1", stage: "doing" });
-t("Desk moves a card on its owner's board", !moved.isError && (db.prepare(`SELECT stage_id FROM tasks WHERE id = 't5'`).get() as { stage_id: string }).stage_id === "s5b");
+t("a tool's result is compact JSON, no indentation (COPL-298)", !moved.isError && !moved.text.includes("\n") && moved.text === JSON.stringify(JSON.parse(moved.text)));
+t("Desk moves a card on its owner's board", !moved.isError &&(db.prepare(`SELECT stage_id FROM tasks WHERE id = 't5'`).get() as { stage_id: string }).stage_id === "s5b");
 const event = db.prepare(`SELECT actor_id, via FROM events WHERE task_id = 't5' ORDER BY rowid DESC LIMIT 1`).get() as { actor_id: string; via: string } | undefined;
 t("history says it was the Desk agent, via Desk", event?.actor_id === fresh.id && event?.via === "Desk");
 const said = await asDesk("comment_on_task", { task: "NEW-1", text: "On it" });
