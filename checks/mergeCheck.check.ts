@@ -95,10 +95,12 @@ t("valid ownership passes", good.ok && good.checks.every((c) => c.ok === true) &
 t("and says until when its hold lasts", !!good.hold && Date.parse(good.hold.until) - Date.parse(good.hold.since) === MERGE_LOCK_MAX_MS);
 t("and that it checks, it doesn't fence", good.advisory === MERGE_CHECK_ADVISORY && /not a fence/.test(good.advisory) && /cooperative/.test(good.advisory));
 t("main is read from GitHub once", githubReads === 1);
+t("a passing check says to land now and release (COPL-307)", good.next.startsWith("Land it now") && good.next.includes("action: release"));
 
 /* main moved on since the run checked. */
 const moved = await check(as("ra"), "s1", "?main=0000000");
 t("an outdated main fails", !moved.ok && named(moved, "main").ok === false && /moved on to a1b2c3d/.test(named(moved, "main").says));
+t("and next says don't merge, with what the failed check asks", moved.next.startsWith("Don't merge.") && moved.next.includes("bring it in, re-check"));
 t("a main that isn't a commit is refused", await getMergeCheck(new Request("https://x.test/?main=HEAD"), env, as("ra"), "s1", head).then(() => false, (e: { status?: number }) => e.status === 400));
 const noMain = await check(as("ra"), "s1");
 t("without main, main is not checked and doesn't fail", noMain.ok && named(noMain, "main").ok === null);
@@ -116,6 +118,7 @@ await claim("rb", "s2");
 t("another task queues", (await take("rb", "s2")) === "queued 1");
 const queued = await check(as("rb"), "s2");
 t("a queued task fails the lock", !queued.ok && named(queued, "lock").ok === false && /queued/.test(named(queued, "lock").says) && named(queued, "claim").ok === true);
+t("a queued supervised run is told to hand off, not to wait (COPL-307)", named(queued, "lock").says.includes("finish_run { status: completed, handoff: true }") && queued.next.includes("Write a handoff on BB-2"));
 
 /* The hold expires past the ceiling: the run that held it can't pass on that hold, and taking again queues it behind the waiting task. */
 db.prepare(`UPDATE merge_turns SET held_since = ? WHERE task_id = 's1'`).run(new Date(Date.now() - MERGE_LOCK_MAX_MS - 60_000).toISOString());

@@ -21,7 +21,7 @@
    strikes, who may set review_first) is left to the guide.
    ========================================================================== */
 
-import { MERGE_LOCK_MAX_MS, MERGE_TURN_MS } from "@/domain/mergeLock";
+import { MERGE_LOCK_MAX_MS, queuedNext } from "@/domain/mergeLock";
 import { HANDOFF_MARKER, type RunKind } from "@/domain/runs";
 import type { Level } from "@/domain/types";
 
@@ -93,11 +93,9 @@ export interface RulesInput {
 
 const minutes = (ms: number) => ms / 60_000;
 
-/** What to do when merge_lock says queued, by run kind: the guide's Merging section, cut down. */
+/** What to do when merge_lock says queued, by run kind: the take's own `next` (domain/mergeLock.ts). */
 export function queuedRule(run: RunKind, on: string): string {
-  return run === "supervised"
-    ? `If merge_lock says you are queued (held false, a position), you keep your place even when your run ends: don't wait in the session. Write a handoff on ${on} saying you are queued for the merge, and call finish_run { status: completed, handoff: true }; the daemon starts your next session when your turn comes, and that session takes the lock.`
-    : `If merge_lock says you are queued (held false, a position), you keep your place: tell the person, and take it again later. When your turn comes, take it within ${minutes(MERGE_TURN_MS)} minutes or you lose your place.`;
+  return `If merge_lock says you are queued (held false, a position): ${queuedNext(run, on)}`;
 }
 
 /** The steps from a commit to work landed, under the merge lock taken by `lockBy`. */

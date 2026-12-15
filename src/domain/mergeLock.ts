@@ -19,6 +19,23 @@ export const MERGE_LOCK_MAX_MS = 30 * 60 * 1000;
 /** How long the first in line has to take the lock once it is free: past this, it loses its place. */
 export const MERGE_TURN_MS = 15 * 60 * 1000;
 
+/**
+ * What a run queued for the lock by task `key` does now (COPL-307): the
+ * take's and the check's `next`, and the rules a claim returns (worker/work.ts).
+ * A supervised run hands off, and its daemon starts the next session when the
+ * turn comes; a chat session tells its person and takes it again later.
+ */
+export function queuedNext(run: "supervised" | "interactive", key: string): string {
+  return run === "supervised"
+    ? `You keep your place, even when your run ends: don't wait in the session. Write a handoff on ${key} saying you are queued for the merge, and call finish_run { status: completed, handoff: true }; the daemon starts your next session when your turn comes, and that session takes the lock.`
+    : `You keep your place: tell the person you're queued for the merge, and take it again later (merge_lock { task: ${key} }). When your turn comes, take it within ${MERGE_TURN_MS / 60_000} minutes or you lose your place.`;
+}
+
+/** What a run that holds the lock by task `key` does now (COPL-307). */
+export function heldNext(key: string): string {
+  return `It is yours until you release it, your run ends, or ${MERGE_LOCK_MAX_MS / 60_000} minutes pass. Now: \`git fetch\`, bring main in and re-check your work against it, read the task's thread again, get CI green, then run the pre-merge check (merge_lock { task: ${key}, action: check, main: <the origin/main commit you checked against> }) and land right after it passes. Release the lock at once after (merge_lock { task: ${key}, action: release }).`;
+}
+
 /** One task's place on a repo's lock, as stored, with whether its run is live. */
 export interface MergeTurnRow {
   taskId: string;
@@ -123,6 +140,8 @@ export interface MergeCheck {
   hold?: { since: string; until: string };
   /** What the check is and isn't: the same words every time. */
   advisory: string;
+  /** What to do now (COPL-307): merge and release when ok, else what each failed check asks. */
+  next: string;
 }
 
 /** What taking the lock answered (POST /api/tasks/:id/merge-lock). */
@@ -133,4 +152,6 @@ export interface MergeTake {
   /** Its place in the queue, 1 for next; 0 while it holds. */
   position: number;
   lock: MergeLock;
+  /** What to do now (COPL-307): finish under the lock when held; when queued, for a supervised run hand off, for a chat session tell the person and take it again later. */
+  next: string;
 }
