@@ -139,8 +139,11 @@ of it is in, the daemon runs as an always-on service on every machine.
 - [x] /wired's doing lines carry each live run's now when they fit (COPL-280:
       box, elapsed, step and how long ago, cost), and the task modal's run
       section its elapsed time and step count.
-- [ ] Existing `daemon.toml` files keep `--output-format json` until set up
-      again or edited, and show no steps till then. Claude Code says no cost
+- [x] Existing `daemon.toml` files keep `--output-format json` until set up
+      again or edited, and show no steps till then: their runs say so when
+      they start (`POST /api/runs { steps: false }`, migration 0053), show
+      "steps not reported" rather than possibly stuck, and `--check` and the
+      box's setup warn with the fix (COPL-312). Claude Code says no cost
       until a run ends, so /wired shows its tokens so far instead.
 
 ### Desk (proof of concept, COPL-246)

@@ -285,7 +285,7 @@ function ago(iso: string): string {
 /**
  * The run's steps, newest first (COPL-278): what it is doing now and just
  * did, one line each, with what it has cost so far, and a word when it
- * looks stuck.
+ * looks stuck. A run whose launcher can't report steps says so (COPL-312).
  */
 function RunSteps({ run }: { run: NonNullable<TaskRun["run"]> }) {
   const steps = [...run.steps].reverse();
@@ -298,7 +298,7 @@ function RunSteps({ run }: { run: NonNullable<TaskRun["run"]> }) {
         {run.liveUsage ? ` · ${usageLine(run.liveUsage)}` : ""}
         {run.stuck && <span className="text-red"> · possibly stuck</span>}
       </p>
-      {steps.length === 0 && <p className="text-faint">no steps reported yet</p>}
+      {steps.length === 0 && <p className="text-faint">{run.stepsReported ? "no steps reported yet" : "steps not reported"}</p>}
       <ol>
         {steps.map((s, i) => (
           <li key={`${s.at}-${i}`} className={`flex gap-2 ${i === 0 ? "text-ink" : ""}`}>

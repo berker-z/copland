@@ -272,6 +272,8 @@ export interface WiredTask {
   host: string | null;
   /** A live one's (COPL-278): its run's current step, or null when it has sent none. */
   step: RunStep | null;
+  /** False for a live one whose run's launcher said it can't report steps (COPL-312); true otherwise. */
+  stepsReported: boolean;
   /** A live one's: its run looks stuck (runStuck in domain/runs.ts). */
   stuck: boolean;
   /** A live one's: what its run has cost so far, as its launcher last said, or null. */
@@ -650,7 +652,9 @@ export interface Run {
   step: RunStep | null;
   /** Its last steps, oldest first, at most STEPS_KEPT (domain/runs.ts). */
   steps: RunStep[];
-  /** Running and on the same step too long, or a supervised run with no step yet too long after it started (runStuck). */
+  /** False when its launcher said at its start that its runtime can't report steps (COPL-312): no step is no sign of trouble then. */
+  stepsReported: boolean;
+  /** Running and on the same step too long, or a supervised run that reports steps with none yet too long after it started (runStuck). */
   stuck: boolean;
   /** What it has cost so far while it runs, as its launcher last reported with its steps, or null. usage is the final word. */
   liveUsage: RunUsage | null;
@@ -676,7 +680,7 @@ export interface RunStep {
  * they do when no run holds the task.
  */
 export interface TaskRun {
-  run: Pick<Run, "id" | "short" | "kind" | "client" | "host" | "startedAt" | "lastSeenAt" | "step" | "steps" | "stuck" | "liveUsage"> | null;
+  run: Pick<Run, "id" | "short" | "kind" | "client" | "host" | "startedAt" | "lastSeenAt" | "step" | "steps" | "stepsReported" | "stuck" | "liveUsage"> | null;
 }
 
 /** What one run cost, read from its runtime by its launcher (POST /api/runs/:id/finish, COPL-71). */

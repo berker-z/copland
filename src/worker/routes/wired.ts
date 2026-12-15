@@ -68,6 +68,8 @@ interface Row {
   step_target: string | null;
   step_at: string | null;
   live_usage: string | null;
+  /** 1 when the live claim's run's launcher said it can't report steps (COPL-312). */
+  no_steps: number | null;
 }
 
 interface Stage {
@@ -201,7 +203,8 @@ async function rows(db: D1Database, me: string, w: string, args: string[]): Prom
               CASE WHEN c.user_id = u.id AND ${LIVE_CLAIM} THEN r.step_tool END AS step_tool,
               CASE WHEN c.user_id = u.id AND ${LIVE_CLAIM} THEN r.step_target END AS step_target,
               CASE WHEN c.user_id = u.id AND ${LIVE_CLAIM} THEN r.step_at END AS step_at,
-              CASE WHEN c.user_id = u.id AND ${LIVE_CLAIM} THEN r.live_usage END AS live_usage
+              CASE WHEN c.user_id = u.id AND ${LIVE_CLAIM} THEN r.live_usage END AS live_usage,
+              CASE WHEN c.user_id = u.id AND ${LIVE_CLAIM} THEN r.no_steps END AS no_steps
          FROM w
          CROSS JOIN task_assignees ta ON ta.task_id = w.id
          CROSS JOIN users u ON u.id = ta.user_id AND u.owner_id = ?1 AND u.kind = 'agent' AND u.disabled_at IS NULL
@@ -254,9 +257,10 @@ function sort(results: Row[], { keys, stages }: Places): { poles: Poles; doneCou
       live,
       host: live ? row.host : null,
       step: live ? stepOf(row) : null,
+      stepsReported: row.no_steps !== 1,
       stuck:
         live && row.run_kind !== null && row.run_started_at !== null
-          ? runStuck({ status: "running", kind: row.run_kind, startedAt: row.run_started_at, stepAt: row.step_at })
+          ? runStuck({ status: "running", kind: row.run_kind, startedAt: row.run_started_at, stepAt: row.step_at, stepsReported: row.no_steps !== 1 })
           : false,
       costUsd: live ? (usage?.costUsd ?? null) : null,
       tokens: live && usage ? tokensOf(usage) : null,

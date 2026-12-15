@@ -289,6 +289,7 @@ interface RunRow {
   step_at: string | null;
   steps: string | null;
   live_usage: string | null;
+  no_steps: number;
 }
 
 /** A run's kept steps (migrations/0051), oldest first; nothing for a run that sent none, or a column that won't parse. */
@@ -319,7 +320,7 @@ export const stepOf = (r: { step_tool: string | null; step_target: string | null
 const RUN_SELECT = `
   SELECT r.id, r.user_id, r.client, r.kind, r.status, r.started_at, r.last_seen_at, r.ended_at, r.reason, r.host, r.account,
          r.input_tokens, r.output_tokens, r.cache_read_tokens, r.cache_write_tokens, r.cost_usd, r.turns, r.duration_ms, r.resumed,
-         r.from_handoff, r.handed_off, r.handoff_asked_at, r.stop_at, r.step_tool, r.step_target, r.step_at, r.steps, r.live_usage,
+         r.from_handoff, r.handed_off, r.handoff_asked_at, r.stop_at, r.step_tool, r.step_target, r.step_at, r.steps, r.live_usage, r.no_steps,
          (SELECT b.key || '-' || t.number FROM tasks t JOIN boards b ON b.id = t.board_id WHERE t.id = r.task_id) AS task,
          (SELECT group_concat(b.key || '-' || t.number)
             FROM task_claims c JOIN tasks t ON t.id = c.task_id JOIN boards b ON b.id = t.board_id
@@ -361,7 +362,8 @@ function toRun(row: RunRow): Run {
     stop: row.status === "running" && row.stop_at !== null && row.stop_at <= new Date().toISOString(),
     step: stepOf(row),
     steps: storedSteps(row.steps),
-    stuck: runStuck({ status: row.status, kind: row.kind, startedAt: row.started_at, stepAt: row.step_at }),
+    stepsReported: row.no_steps !== 1,
+    stuck: runStuck({ status: row.status, kind: row.kind, startedAt: row.started_at, stepAt: row.step_at, stepsReported: row.no_steps !== 1 }),
     liveUsage: storedUsage(row.live_usage),
   };
 }

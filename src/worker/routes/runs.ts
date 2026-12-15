@@ -238,7 +238,7 @@ const accountRuns = (account: number, since: number, owner: number) => `runs r J
      AND coalesce(u.owner_id, u.id) = ?${owner}`;
 
 /**
- * POST /api/runs { client?, host?, account?, account_cap? }: a new run of
+ * POST /api/runs { client?, host?, account?, account_cap?, steps? }: a new run of
  * the token's principal, and its secret, once. `host` is the machine its
  * launcher starts it on (COPL-135), a hostname as PUT /api/hosts/self takes
  * it, shown on the run. `account` is the runtime account it runs on, as the
@@ -247,7 +247,9 @@ const accountRuns = (account: number, since: number, owner: number) => `runs r J
  * saying how many are going and where) while the owner's live runs on that
  * account, across the person and all their agents and machines, are at it.
  * An agent's run is refused (409 host_off) unless `host` names the box its
- * owner turned on (COPL-263, routes/hosts.ts).
+ * owner turned on (COPL-263, routes/hosts.ts). `steps: false` says its
+ * runtime can't report steps (COPL-312), so having sent none is no sign
+ * it is stuck.
  */
 export async function postRun(request: Request, env: Env, viewer: Viewer, changes: Changes): Promise<Response> {
   const access = viewer.access;
@@ -271,6 +273,8 @@ export async function postRun(request: Request, env: Env, viewer: Viewer, change
     throw badRequest(`\`account_cap\` must be a whole number from 1 to ${ACCOUNT_CAP_MAX}`);
   }
   if (cap !== null && account === null) throw badRequest("`account_cap` caps an `account`; send the account with it");
+  if (body.steps !== undefined && typeof body.steps !== "boolean") throw badRequest("`steps` must be true or false");
+  const noSteps = body.steps === false ? 1 : 0;
   const { secret, hash } = await mint(RUN_PREFIX);
   const id = crypto.randomUUID();
   const live = new Date(Date.now() - RUN_LEASE_MS).toISOString();
@@ -280,12 +284,12 @@ export async function postRun(request: Request, env: Env, viewer: Viewer, change
      the last slot can't both get it, and a box switched off while a start is on its way can't let a
      run in that the switch's handoff ask (putAgentHost) missed. A run the switch comes after is one it asks. */
   const inserted = await env.DB.prepare(
-    `INSERT INTO runs (id, user_id, token_id, token_hash, client, host, account)
-     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+    `INSERT INTO runs (id, user_id, token_id, token_hash, client, host, account, no_steps)
+     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?12
       WHERE (?11 = 0 OR EXISTS (SELECT 1 FROM agent_hosts WHERE user_id = ?2 AND hostname = ?6 AND enabled = 1))
         AND (?8 IS NULL OR (SELECT count(*) FROM ${accountRuns(7, 9, 10)}) < ?8)`,
   )
-    .bind(id, viewer.user.id, access.tokenId, hash, client, host, account, cap, live, owner, viewer.agent ? 1 : 0)
+    .bind(id, viewer.user.id, access.tokenId, hash, client, host, account, cap, live, owner, viewer.agent ? 1 : 0, noSteps)
     .run();
   if (!inserted.meta.changes) {
     const hostOff = (): never => {
@@ -405,8 +409,8 @@ export async function getTaskRun(env: Env, viewer: Viewer, id: string): Promise<
     .first<{ run_id: string }>();
   const run = held ? await findRun(db, held.run_id) : null;
   if (!run) return json({ run: null } satisfies TaskRun);
-  const { id: runId, short, kind, client, host, startedAt, lastSeenAt, step, steps, stuck, liveUsage } = run;
-  return json({ run: { id: runId, short, kind, client, host, startedAt, lastSeenAt, step, steps, stuck, liveUsage } } satisfies TaskRun);
+  const { id: runId, short, kind, client, host, startedAt, lastSeenAt, step, steps, stepsReported, stuck, liveUsage } = run;
+  return json({ run: { id: runId, short, kind, client, host, startedAt, lastSeenAt, step, steps, stepsReported, stuck, liveUsage } } satisfies TaskRun);
 }
 
 /**

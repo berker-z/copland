@@ -29,7 +29,7 @@ import {
   stepTarget,
 } from "../src/domain/runs.ts";
 
-const { postRunSteps, getTaskRun, getRun } = await import("../src/worker/routes/runs.ts");
+const { postRun, postRunSteps, getTaskRun, getRun } = await import("../src/worker/routes/runs.ts");
 const { getWired } = await import("../src/worker/routes/wired.ts");
 const { Changes } = await import("../src/worker/live.ts");
 
@@ -53,12 +53,14 @@ t(`the newest ${STEPS_KEPT} are kept, oldest first`, kept.length === STEPS_KEPT 
 t("the same step sent twice is kept once", keepSteps(kept, [kept.at(-1)!]).length === STEPS_KEPT && keepSteps([], [many[0], many[0]]).length === 1);
 t("a step that arrives late goes in its place by time", keepSteps([many[1], many[3]], [many[2]]).map((s) => s.target).join() === "f1,f2,f3");
 t("a step reads as the tool and its target", stepLine({ tool: "edit", target: "src/x.ts" }) === "edit src/x.ts" && stepLine({ tool: "bash", target: null }) === "bash");
-const running = { status: "running" as const, kind: "supervised" as const, startedAt: ago(60 * 60_000) };
+const running = { status: "running" as const, kind: "supervised" as const, startedAt: ago(60 * 60_000), stepsReported: true };
 t("on one step for ten minutes is stuck", runStuck({ ...running, stepAt: ago(STEP_STUCK_MS + 1000) }, NOW));
 t("a step a minute ago is not", !runStuck({ ...running, stepAt: ago(60_000) }, NOW));
 t("a launched run with no step five minutes in is stuck", runStuck({ ...running, startedAt: ago(NO_STEP_STUCK_MS + 1000), stepAt: null }, NOW));
 t("one just started is not", !runStuck({ ...running, startedAt: ago(60_000), stepAt: null }, NOW));
 t("a chat session that never reports a step is not", !runStuck({ ...running, kind: "interactive", stepAt: null }, NOW));
+t("a launched run whose launcher can't report steps is not stuck for having none (COPL-312)", !runStuck({ ...running, stepsReported: false, stepAt: null }, NOW));
+t("but on one step too long it still is", runStuck({ ...running, stepsReported: false, stepAt: ago(STEP_STUCK_MS + 1000) }, NOW));
 t("an ended run is never stuck", !runStuck({ ...running, status: "completed", stepAt: ago(STEP_STUCK_MS * 3) }, NOW));
 
 /* The routes. */
@@ -68,6 +70,7 @@ db.exec(`
   INSERT INTO users (id, email, handle, kind, owner_id) VALUES ('dev', 'dev@agents.invalid', 'sam/dev', 'agent', 'sam');
   INSERT INTO agents (user_id, name) VALUES ('dev', 'dev');
   INSERT INTO api_tokens (id, user_id, kind, name, scope, token_hash, client) VALUES ('tk-dev', 'dev', 'personal', 'box', 'write', 'h-dev', 'claude-code');
+  INSERT INTO api_tokens (id, user_id, kind, name, scope, token_hash, client) VALUES ('tk-sam', 'sam', 'personal', 'cli', 'write', 'h-sam', 'claude-code');
   INSERT INTO boards (id, name, key, created_by) VALUES ('b1', 'B', 'BB', 'sam');
   INSERT INTO board_members (board_id, user_id, role) VALUES ('b1', 'sam', 'owner'), ('b1', 'kim', 'editor'), ('b1', 'dev', 'editor');
   INSERT INTO stages (id, board_id, name, position, category) VALUES ('s1', 'b1', 'doing', 0, 'active');
@@ -123,6 +126,24 @@ const filled = await send(run("r1"), "r1", { steps: many.slice(5).map((s) => ({ 
 t(`it keeps at most ${STEPS_KEPT}`, filled.run?.steps.length === STEPS_KEPT);
 const read = (await (await getRun(env, run("r1"), "r1")).json()) as Run;
 t("GET /api/runs/:id carries the step, the steps and live usage", read.step?.target === "f24" && read.steps.length === STEPS_KEPT && read.liveUsage?.costUsd === 0.42 && read.stuck === false);
+/* A launcher that can't report steps says so when it starts the run (COPL-312). */
+const samLauncher: Viewer = { user: user("sam"), access: access({ tokenId: "tk-sam" }) };
+const start = async (body: unknown) => {
+  try {
+    const res = await postRun(new Request("http://x/api/runs", { method: "POST", body: JSON.stringify(body) }), env, samLauncher, new Changes());
+    return { status: res.status, run: ((await res.json()) as { run: Run }).run };
+  } catch (error) {
+    return { status: (error as { status?: number }).status ?? 500, run: null };
+  }
+};
+const quiet = await start({ client: "claude-code", steps: false });
+const said = await start({ client: "claude-code", steps: true });
+const plain = await start({ client: "claude-code" });
+t("a run started with steps: false doesn't report steps; true or left out, it does", quiet.status === 201 && quiet.run?.stepsReported === false && said.run?.stepsReported === true && plain.run?.stepsReported === true);
+t("steps that aren't true or false are refused", (await start({ steps: "no" })).status === 400);
+db.exec(`UPDATE runs SET started_at = '${ago(NO_STEP_STUCK_MS + 60_000, Date.now())}' WHERE id IN ('${quiet.run?.id}', '${plain.run?.id}')`);
+const reread = async (id: string) => (await (await getRun(env, { ...samLauncher, access: access({ tokenId: "tk-sam", runId: id }) }, id)).json()) as Run;
+t("five minutes in with no step, it isn't stuck; one that reports steps is", (await reread(quiet.run!.id)).stuck === false && (await reread(plain.run!.id)).stuck === true);
 db.exec(`UPDATE runs SET status = 'completed' WHERE id = 'r2'`);
 t("an ended run's steps are over", (await send(run("r2"), "r2", { steps: [{ tool: "Edit" }] })).status === 409);
 
@@ -142,7 +163,11 @@ const wired = (await (await getWired(env as never, sam)).json()) as Wired;
 const live = wired.doing.find((w) => w.id === "t1");
 t("/wired's live task carries its run's current step and cost so far", live?.live === true && live.step?.target === "f24" && live.costUsd === 0.42 && live.tokens === 115 && live.stuck === false);
 db.exec(`UPDATE runs SET step_at = '${ago(STEP_STUCK_MS + 60_000, Date.now())}' WHERE id = 'r1'`);
-t("and says when it looks stuck", ((await (await getWired(env as never, sam)).json()) as Wired).doing.find((w) => w.id === "t1")?.stuck === true);
+t("and says when it looks stuck", ((await (await getWired(env as never, sam)).json()) as Wired).doing.find((w) => w.id === "t1")?.stuck === true && live?.stepsReported === true);
+db.exec(`UPDATE runs SET step_tool = NULL, step_at = NULL, no_steps = 1, started_at = '${ago(NO_STEP_STUCK_MS + 60_000, Date.now())}' WHERE id = 'r1'`);
+const quietLive = ((await (await getWired(env as never, sam)).json()) as Wired).doing.find((w) => w.id === "t1");
+t("a live task whose run can't report steps says so, and isn't stuck for having none", quietLive?.stepsReported === false && quietLive.stuck === false);
+db.exec(`UPDATE runs SET step_tool = 'Grep', step_at = '${ago(0, Date.now())}', no_steps = 0 WHERE id = 'r1'`);
 
 /* The MCP's heartbeat with a step. */
 const { CallError, handleMcp } = await import("../src/worker/mcp.ts");
