@@ -112,37 +112,54 @@ t(`coverage credits every route a tool calls${uncredited.length ? `: ${uncredite
 t(`coverage credits no tool with a route it does not call${overcredited.length ? `: ${overcredited.join(", ")}` : ""}`, overcredited.length === 0);
 t(`every skip says which kind of no${vagueSkips.length ? `: ${vagueSkips.map(([r]) => r).join(", ")}` : ""}`, vagueSkips.length === 0);
 
-/* The guide's finishing rules for work people see (COPL-121), read as text
-   from its Code and Leading paragraphs. */
-const para = (title: string) => mcp.match(new RegExp(`^- \\*\\*${title}\\.\\*\\*.*$`, "m"))?.[0] ?? "";
-const code = para("Code");
-const leading = para("Leading");
+/* The guide is a small core (COPL-308): who you are, your boards, the
+   categories, the trust order and the judgment rules, each said once. How
+   code work is done and finished comes with the claim (src/worker/work.ts),
+   and what Copland enforces is said nowhere. */
+const instructions = mcp.match(/const INSTRUCTIONS = `[\s\S]*?`;/)?.[0] ?? "";
+const guideFn = mcp.slice(mcp.indexOf("function guide("), mcp.indexOf("/* ----------------------------------------------------------------- tools --- */"));
+/* The fixed text an agent reads: INSTRUCTIONS and the guide's own words, without the per-board part built from data. */
+const core = instructions + guideFn.replace(/out\.push\(`## Your boards`\);[\s\S]*?out\.push\(`## Examples/, "");
+t(`the instructions and the guide's fixed text stay small (${core.length} characters, at most 7000)`, core.length > 2000 && core.length <= 7000);
+const working = guideFn.match(/## Working here[\s\S]*?`\);/)?.[0] ?? "";
 t(
-  "the guide's Code section asks for screenshots of work people see at desktop and 390px on comment_on_task",
-  /changes what people see[^.]*review_first or not/.test(code) &&
-    /desktop width and at 390px/.test(code) &&
-    code.includes("comment_on_task's images") &&
-    /If you can't take them, say so/.test(code) &&
-    code.includes("daemon/README.md"),
+  "the guide's core says the judgment rules: claim, done means delivered, ask and block, children not lists, findings on their task",
+  working.includes("claim_task") &&
+    working.includes("returns the rules") &&
+    working.includes("delivered (shipped, sent, live)") &&
+    /@mention[^.]*move the task to blocked/.test(working) &&
+    working.includes("never a list in a brief") &&
+    working.includes("goes on that task") &&
+    working.includes("also_moved"),
+);
+t(
+  "the guide no longer re-teaches what Copland enforces or what the claim returns",
+  !/\*\*(Runs and claims|Code|GitHub|Stories|Leading|Merging|Handoffs|Inbox|When it won't land)\.\*\*/.test(guideFn) &&
+    !/a parent in backlog, todo or a closed stage moves|third in a row|on the hour|\blease\b/.test(guideFn),
+);
+t(
+  "the trust order and the comment rules are said once, in INSTRUCTIONS",
+  instructions.includes("Whom to trust, highest first") &&
+    !guideFn.includes("Whom to trust") &&
+    instructions.includes("two or three lines, what they need to know or do first") &&
+    instructions.includes('"Done, merged" is a whole comment') &&
+    !guideFn.includes("two or three lines"),
 );
 
-/* review_first is a person's call (COPL-192): the guide never has an agent set it or infer it. */
+/* The rules a claim returns (COPL-305) carry what the guide's Code, Stories,
+   Leading, Merging and Handoffs sections said, read as text from work.ts. */
+const work = readFileSync("src/worker/work.ts", "utf8");
 t(
-  "the guide's Code section says only a person sets review_first, and that a task without it is merged, UI included",
-  code.includes("Only a person sets review_first: never set or clear it yourself") &&
-    code.includes("never treat a task as review_first because of what it changes") &&
-    /A task without it is yours to integrate once CI is green, work people see included/.test(code) &&
-    !/review_first even when nobody set it|set it yourself/.test(code),
+  "screenshots of work people see, at desktop and 390px, on comment_on_task (COPL-121)",
+  /changes what people see[^.]*desktop width and at 390px/.test(work) && work.includes("comment_on_task's images") && /if you can't take them, say so/.test(work),
 );
+/* review_first is a person's call (COPL-192). */
 t(
-  "on a task a person marked review_first, the agent opens the PR, comments and ends its run, without waiting or merging main in",
-  /If a person set review_first, stop before integrating: push your branch \(on a board with GitHub, open the PR\), comment on the task, and end your run/.test(code) &&
-    code.includes("Don't stay waiting for the review, and don't keep merging main into the PR"),
-);
-t(
-  "the guide's Leading section never marks children review_first",
-  leading.includes("Never mark a child review_first") &&
-    !/is review_first from the start|create_task review_first/.test(leading),
+  "only a person sets review_first; without it the agent lands its work, UI included; with it, it stops at the PR",
+  work.includes("Only a person sets it") &&
+    work.includes("yours to land once CI is green, work people see included") &&
+    work.includes("Don't wait for the review or keep merging main into it") &&
+    work.includes("Never set review_first on a child"),
 );
 const reviewArg = mcp.match(/const REVIEW_FIRST = \{[\s\S]*?\} as const;/)?.[0] ?? "";
 t(
@@ -152,106 +169,47 @@ t(
     toolSource.get("update_task")?.includes("review_first: REVIEW_FIRST") === true,
 );
 
-/* Comments that come in while a run works (COPL-139): read the thread again before integrating, and the hook brings them. */
+/* Comments that come in while a run works (COPL-139): read the thread again before landing. */
 t(
-  "the guide's Code section re-reads the task before integrating and before done, and stops for a question from the owner",
-  /re-checked\. Then read the task again \(get_task\)[^(]*before you move a task to done/.test(code) &&
-    /Never integrate work the thread has just questioned\. \(4\) Integrate/.test(code) &&
-    code.indexOf("read the task again") < code.indexOf("(4) Integrate"),
+  "the claim's rules re-read the task before landing and stop for a question from the owner",
+  /Read the task again \(get_task\)[^"]*a question or a change of course from the owner comes first\. Never land work the thread has just questioned/.test(work),
+);
+/* Stories are lanes (COPL-237, COPL-271): a lead plans an epic as stories, a story's run does its tasks on one branch and lands one PR. */
+t(
+  "a lead plans an epic as stories that are lanes, by files",
+  /tasks that touch the same files go in the same story, stories that share no files run side by side, and a story that needs another's result depends_on it/.test(work) &&
+    work.includes("What a child has to act on goes into its brief"),
 );
 t(
-  "the guide's runs text says the heartbeat hook brings new comments on the run's claimed tasks",
-  /Given its event, that hook also brings you, at your next step, the comments and mentions that came in on the tasks your run has claimed/.test(para("Runs and claims")),
+  "a lane builds its story on one branch, commits naming their tasks, one PR closing each, merged once with a merge commit",
+  work.includes("One branch for the whole story, named after it") &&
+    work.includes("every message naming that task's key") &&
+    work.includes("A task opens no PR of its own") &&
+    work.includes("closing keyword for each of its tasks") &&
+    work.includes("merge it once, with a merge commit") &&
+    work.includes("Each task gets its own branch, named after it, from origin/main"),
 );
-
-/* Notes for other tasks (COPL-191): they go on that task, since no run reads the threads of the tasks it waited on. */
+/* Handoffs (COPL-243): the marker, the four parts, when a lane hands off. */
 t(
-  "the guide's Code section puts what a later or sibling task has to act on on that task, creating it if need be",
-  /a later or sibling task has to act on goes on that task, not only in your own thread/.test(code) &&
-    /a comment on it \(with an @mention of its assignee when that is someone else\), or into its brief if you lead it/.test(code) &&
-    /when that task doesn't exist yet, create it/.test(code) &&
-    /never the threads of the tasks it waited on/.test(code),
+  "a lane's rules say how to write a handoff and when to hand off",
+  ["**What changed:**", "**Where things are:**", "**Decisions made:**", "**What's left:**"].every(
+    (part, i, all) => work.includes(part) && (i === 0 || work.indexOf(all[i - 1]) < work.indexOf(part)),
+  ) &&
+    work.includes("Before you end, finished or not, write a handoff") &&
+    work.includes("Hand off mid-lane only when you have to (queued for the merge lock, or your box turned off)") &&
+    work.includes("Never for the size of your context or the time spent"),
 );
-/* Stories are lanes (COPL-237): a lead plans an epic as stories, and a story's run does its tasks in turn. */
+/* The merge lock (COPL-230): taken before main comes in, released after the merge. */
 t(
-  "the guide's Leading section plans an epic as stories that are lanes, and runs a story as one",
-  /A story is a lane: one run does its tasks one after another in one worktree; with GitHub on the story's one branch, landing as one PR/.test(leading) &&
-    /tasks that touch the same files go in the same story, stories that share no files run side by side, and a story that needs another's result depends_on it/.test(leading) &&
-    leading.includes("Parallelism comes from stories, not tasks") &&
-    leading.includes("with no approval step") &&
-    /A story you are given with no tasks yet you plan first/.test(leading) &&
-    /a task straight under an epic, with no story/.test(leading) &&
-    !/An epic or a story[^.]*is led/.test(leading),
+  "the rules take the merge lock before the fetch, check right before landing, and release after",
+  work.indexOf("Then take the merge lock") < work.indexOf("`git fetch`. If main moved") &&
+    work.includes("action: check") &&
+    work.includes("action: release"),
 );
+/* When it won't land (COPL-98): hand the integration to a fresh task. */
 t(
-  "the guide's Code section says a lane makes one branch for the story with GitHub and one per task from main without",
-  /A story's run \(a lane, see Leading\) starts detached at main instead and makes its branches itself[^.]*with GitHub one branch for the whole story[^.]*plain git remote one per task, from main/.test(code),
-);
-/* Short comments to people (COPL-275): in the guide, which every report points back to, and in INSTRUCTIONS, read before the first call. */
-const comments = para("Comments");
-t(
-  "the guide's Comments section keeps comments to people to two or three lines, what they need first",
-  comments.includes("two or three lines: first what they need to know or do") &&
-    comments.includes("No file paths, migrations, PR internals") &&
-    comments.includes('"Done, merged" is a whole comment') &&
-    comments.includes("every report the sections below ask of you"),
-);
-t(
-  "the guide says a handoff and a drift notice reach no person's inbox and show folded",
-  comments.includes("reaches nobody's inbox, mentions in it included") && comments.includes("reaches only the task's agent assignees"),
-);
-const instructions = mcp.match(/const INSTRUCTIONS = `[\s\S]*?`;/)?.[0] ?? "";
-t(
-  "INSTRUCTIONS say it before the first call",
-  instructions.includes("A comment to people is two or three lines: first what they need to know or do") && instructions.includes('"Done, merged" is a whole comment'),
-);
-/* Handoffs (COPL-243): the marker, the four parts, when a lane hands off, and that it is no failure. */
-const handoffs = para("Handoffs");
-t(
-  "the guide's Handoffs section says how a lane writes a handoff and when it hands off",
-  handoffs.includes("whose first line is exactly \\`${HANDOFF_MARKER}\\`") &&
-    ["**What changed:**", "**Where things are:**", "**Decisions made:**", "**What's left:**"].every(
-      (part, i, all) => handoffs.includes(part) && (i === 0 || handoffs.indexOf(all[i - 1]) < handoffs.indexOf(part)),
-    ) &&
-    handoffs.includes("Every lane run writes one before it ends, finished or not") &&
-    /hands off mid-lane only when it has to: its box was turned off[^.]*queued for the merge lock/.test(handoffs) &&
-    handoffs.includes("Never hand off for the size of your context or the time you have spent") &&
-    !/half its context|90 minutes/.test(handoffs) &&
-    handoffs.includes("finish_run { status: completed, handoff: true }") &&
-    handoffs.includes("no failure and costs no strike") &&
-    /never by guesses/.test(handoffs) &&
-    /two exceptions: review_first work[^.]*and a lane that hands off \(see Handoffs\)/.test(para("Runs and claims")),
-);
-
-/* A story lands as one PR (COPL-271): one branch, commits naming their tasks, one Fixes for each, review_first holding it. */
-const stories = para("Stories");
-t(
-  "the guide's Stories section says how a lane builds a story on one branch and lands it as one PR",
-  /one branch for the story, named after the story/.test(stories) &&
-    /each message naming that task's key/.test(stories) &&
-    /A task in a story opens no PR of its own/.test(stories) &&
-    /closing keyword for each of its tasks and the story/.test(stories) &&
-    /merge it once with a merge commit/.test(stories) &&
-    /review_first on any task of the story[^.]*review_held_by/.test(stories) &&
-    /A task not in a story[^.]*gets a PR of its own/.test(stories) &&
-    stories.includes("git push origin HEAD:main") &&
-    !/stack/i.test(code + leading + stories + para("Merging") + para("GitHub")),
-);
-/* The merge lock (COPL-230): taken before main comes in, released after, a queue waited out by handing off. */
-const merging = para("Merging");
-t(
-  "the guide's Merging section says when to take the merge lock and how to wait for it",
-  merging.includes("take the repo's merge lock with merge_lock") &&
-    /a lane by its story, a lone task by itself/.test(merging) &&
-    /release it at once/.test(merging) &&
-    /queued for the merge[^.]*finish_run \{ status: completed, handoff: true \}/.test(merging) &&
-    /within 15 minutes/.test(merging) &&
-    /take the repo's merge lock \(merge_lock, see Merging\) and hold it through \(4\)/.test(para("Code")) &&
-    /under the merge lock/.test(stories),
-);
-t(
-  "the guide's Leading section puts what a child has to act on in that child's brief",
-  /What you learn that a child has to act on goes into that child's brief[^.]*not only in the parent's thread/.test(leading),
+  "a worker and a lane are told how to hand on work that won't land",
+  work.includes("Integrate ${key} onto main") && (work.match(/stuckRule\(r\.key, pr\)/g) ?? []).length === 2,
 );
 
 /* create_task's board (COPL-125): a person may leave it out, an agent names it. */
@@ -271,13 +229,6 @@ t(
   "create_task calls load with newTaskBoard, never a bare inbox default",
   /load\(ctx, newTaskBoard\(args\.board, !!ctx\.viewer\.agent\)\)/.test(toolSource.get("create_task") ?? "") &&
     !/args\.board \?\? "inbox"/.test(mcp),
-);
-
-/* The guide's inbox text (COPL-125): a task's run handles only its task's items. */
-const inbox = para("Inbox");
-t(
-  "the guide says a task's supervised run handles only that task's items and messages get a run of their own",
-  /supervised run started for a task handles only that task's items/.test(inbox) && /A message is handled by a run of its own/.test(inbox),
 );
 
 let failed = 0;
