@@ -1,0 +1,121 @@
+/* ============================================================================
+   A claim returns the rules for the kind of work it is (COPL-305).
+   ----------------------------------------------------------------------------
+   Run: npm run check. workRole (src/worker/work.ts) against WORK_ROLES, the
+   table the daemon's role_of is tested against too; then POST
+   /api/tasks/:id/claim for real (checks/worker.ts), on a board with a
+   GitHub repo, one with a plain git remote and one without code: a lone
+   task, a story, its task, an epic, a task with children and a milestone,
+   from a supervised run and a chat session.
+   ========================================================================== */
+
+import { d1, sqlite } from "./worker.ts";
+import type { ApiAccess, Viewer } from "../src/domain/types.ts";
+
+const { postClaim } = await import("../src/worker/routes/runs.ts");
+const { Changes } = await import("../src/worker/live.ts");
+const { asAccess } = await import("../src/worker/tokens.ts");
+const { workRole, WORK_ROLES } = await import("../src/worker/work.ts");
+type Work = import("../src/worker/work.ts").Work;
+
+const cases: Array<[string, boolean]> = [];
+const t = (name: string, pass: boolean) => cases.push([name, pass]);
+
+for (const [level, hasChildren, repo, inMyStory, role] of WORK_ROLES) {
+  t(`a ${level}${hasChildren ? " with children" : ""} on ${repo ?? "no code"}${inMyStory ? " in my story" : ""} is ${role ?? "nothing"}`, workRole({ level, hasChildren, repo, inMyStory }) === role);
+}
+
+const db = sqlite();
+db.exec(`
+  INSERT INTO users (id, email, handle) VALUES ('sam', 'sam@x.test', 'sam');
+  INSERT INTO users (id, email, handle, kind, owner_id) VALUES ('dev', 'dev@agents.invalid', 'sam/dev', 'agent', 'sam');
+  INSERT INTO agents (user_id, name) VALUES ('dev', 'dev');
+  INSERT INTO api_tokens (id, user_id, kind, name, scope, token_hash, client) VALUES ('tk', 'dev', 'personal', 'box', 'write', 'h', 'claude-code');
+  INSERT INTO boards (id, name, key, created_by) VALUES ('b1', 'B', 'BB', 'sam'), ('b2', 'G', 'GG', 'sam'), ('b3', 'N', 'NN', 'sam');
+  INSERT INTO board_members (board_id, user_id, role) VALUES
+    ('b1', 'sam', 'owner'), ('b1', 'dev', 'editor'), ('b2', 'sam', 'owner'), ('b2', 'dev', 'editor'), ('b3', 'sam', 'owner'), ('b3', 'dev', 'editor');
+  INSERT INTO board_repos (id, board_id, repo, connected_by, created_at) VALUES ('r1', 'b1', 'sam/b', 'sam', '2026-12-15T00:00:00Z');
+  INSERT INTO board_repos (id, board_id, repo, connected_by, created_at, kind, remote) VALUES ('r2', 'b2', 'git.x.test/sam/g', 'sam', '2026-12-15T00:00:00Z', 'git', 'https://git.x.test/sam/g.git');
+  INSERT INTO stages (id, board_id, name, position, category) VALUES
+    ('todo', 'b1', 'todo', 0, 'todo'), ('doing', 'b1', 'doing', 1, 'active'), ('done', 'b1', 'done', 2, 'done'),
+    ('todo2', 'b2', 'todo', 0, 'todo'), ('doing2', 'b2', 'doing', 1, 'active'),
+    ('todo3', 'b3', 'todo', 0, 'todo'), ('doing3', 'b3', 'doing', 1, 'active');
+  INSERT INTO tasks (id, board_id, number, title, stage_id, rank, level, parent_id, review_first, created_by) VALUES
+    ('loose', 'b1', 1, 'alone', 'todo', 0, 'task', NULL, 0, 'sam'),
+    ('story', 'b1', 2, 'the lane', 'todo', 1, 'story', NULL, 0, 'sam'),
+    ('a', 'b1', 3, 'first', 'todo', 2, 'task', 'story', 0, 'sam'),
+    ('b', 'b1', 4, 'second', 'todo', 3, 'task', 'story', 1, 'sam'),
+    ('epic', 'b1', 5, 'an epic', 'todo', 4, 'epic', NULL, 0, 'sam'),
+    ('big', 'b1', 6, 'has children', 'todo', 5, 'task', NULL, 0, 'sam'),
+    ('kid', 'b1', 7, 'a child', 'todo', 6, 'task', 'big', 0, 'sam'),
+    ('mile', 'b1', 8, 'a checkpoint', 'todo', 7, 'milestone', NULL, 0, 'sam'),
+    ('theirs', 'b1', 9, 'sam''s story', 'todo', 8, 'story', NULL, 0, 'sam'),
+    ('x', 'b1', 10, 'in sam''s story', 'todo', 9, 'task', 'theirs', 0, 'sam'),
+    ('reviewed', 'b1', 11, 'for a person', 'todo', 10, 'task', NULL, 1, 'sam'),
+    ('g', 'b2', 1, 'plain remote', 'todo2', 0, 'task', NULL, 0, 'sam'),
+    ('gs', 'b2', 2, 'plain story', 'todo2', 1, 'story', NULL, 0, 'sam'),
+    ('n', 'b3', 1, 'no code', 'todo3', 0, 'task', NULL, 0, 'sam'),
+    ('ns', 'b3', 2, 'no code story', 'todo3', 1, 'story', NULL, 0, 'sam');
+  INSERT INTO task_assignees (task_id, user_id) VALUES
+    ('loose', 'dev'), ('story', 'dev'), ('a', 'dev'), ('b', 'dev'), ('epic', 'dev'), ('big', 'dev'), ('mile', 'dev'),
+    ('theirs', 'sam'), ('x', 'dev'), ('reviewed', 'dev'), ('g', 'dev'), ('gs', 'dev'), ('n', 'dev'), ('ns', 'dev');
+  INSERT INTO runs (id, user_id, token_id, token_hash, client) VALUES ('r', 'dev', 'tk', 'rh', 'claude-code');
+`);
+const LIVE = { idFromName: (n: string) => n, get: () => ({ broadcast: async () => {} }) };
+const env = { DB: d1(db), LIVE } as unknown as Parameters<typeof postClaim>[0];
+const sam: Viewer["user"] = { id: "sam", kind: "person", email: null, handle: "sam", avatar: null, isAdmin: false, ownerId: null };
+const as = (runId: string | undefined): Viewer => ({
+  user: { id: "dev", kind: "agent", email: null, handle: "sam/dev", avatar: null, isAdmin: false, ownerId: "sam" },
+  agent: { owner: sam, grants: [], workFrom: "members", description: "" },
+  access: { tokenId: "tk", kind: "personal", scope: "write", via: "Claude Code", ...(runId ? { runId } : {}) } satisfies ApiAccess,
+});
+/** What a claim returned as work, or undefined. */
+const work = async (task: string, runId: string | null = "r"): Promise<Work | undefined> => {
+  const viewer = as(runId ?? undefined);
+  const res = await asAccess(viewer.access!, () => postClaim(env, viewer, task, new Changes()));
+  return ((await res.json()) as { work?: Work }).work;
+};
+
+const lone = await work("loose");
+t("a lone task on GitHub is a worker's, through a PR", lone?.role === "worker" && lone.integrate === "pr");
+t("its rules name it, the merge lock, the check, the PR closing it", !!lone && ["BB-1", "merge_lock { task: BB-1 }", "action: check", "Fixes BB-1", "gh pr merge"].every((s) => lone.rules.includes(s)));
+t("they say review_first is off and what then", !!lone?.rules.includes("review_first is off"));
+t("a supervised run is told to hand off when queued, and that its turn is its run", !!lone?.rules.includes("finish_run { status: completed, handoff: true }") && !!lone.rules.includes("Your run ends when your turn does"));
+t("a lone task gets no handoff format", !lone?.rules.includes("## Handoff"));
+
+const story = await work("story");
+t("a story is a lane, through one PR", story?.role === "lane" && story.integrate === "pr");
+t("its rules have the story's branch, the one PR closing every task, the merge commit, the handoff", !!story && ["bb-2-short-title", "fixes BB-2", "--merge", "## Handoff", "list_tasks { parent: BB-2 }"].every((s) => story.rules.includes(s)));
+t("a story with a review_first task says a person merges its PR", !!story?.rules.includes("review_first is set on this story's work"));
+
+const taskOf = await work("a");
+t("a task of my story is the lane's", taskOf?.role === "lane_task" && !!taskOf.rules.includes("story BB-2") && !!taskOf.rules.includes("opens no PR of its own"));
+const theirs = await work("x");
+t("a task of a story that isn't mine is a lone worker's, as the daemon runs it", theirs?.role === "worker");
+const epic = await work("epic");
+t("an epic is led, not coded", epic?.role === "lead" && !!epic.rules.includes("planned, not coded"));
+t("so is a task with children", (await work("big"))?.role === "lead");
+t("a milestone gets no rules", (await work("mile")) === undefined);
+const reviewed = await work("reviewed");
+t("a review_first task is told to stop at its PR for a person", !!reviewed?.rules.includes("review_first is set: a person merges its PR"));
+
+const plain = await work("g");
+t("a task on a plain git remote lands by fast-forward and is moved to done", plain?.role === "worker" && plain.integrate === "fast_forward" && !!plain.rules.includes("git push origin HEAD:main") && !plain.rules.includes("gh pr"));
+const plainStory = await work("gs");
+t("a story there lands each task on main", plainStory?.role === "lane" && plainStory.integrate === "fast_forward" && !plainStory.rules.includes("gh pr create"));
+
+t("a task on a board without code gets no rules", (await work("n")) === undefined);
+t("nor does a story there", (await work("ns")) === undefined);
+
+db.exec(`UPDATE tasks SET stage_id = 'todo' WHERE id = 'loose'; DELETE FROM task_claims WHERE task_id = 'loose';`);
+const chat = await work("loose", null);
+t("a chat session gets the same rules", chat?.role === "worker" && !!chat.rules.includes("Fixes BB-1"));
+t("told to tell the person when queued, not to hand off, with no word of its turn", !!chat?.rules.includes("tell the person") && !chat.rules.includes("finish_run") && !chat.rules.includes("Your run ends"));
+
+let failed = 0;
+for (const [name, pass] of cases) {
+  if (!pass) failed++;
+  console.log(`${pass ? "  ok  " : "FAIL  "} ${name}`);
+}
+console.log(`\n${cases.length - failed}/${cases.length} work checks passed`);
+if (failed) process.exit(1);

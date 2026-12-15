@@ -4402,6 +4402,39 @@ mod tests {
         assert_eq!(role_of(true, true, Some("milestone"), false), Role::Skip);
     }
 
+    /// COPL-305: a claim's rules (`src/worker/work.ts`) are for the kind of work the daemon runs it
+    /// as, so the Worker's `workRole` and `role_of` (with `lane_of` for a task of the agent's own
+    /// story) agree on every case of the table both are tested against, `WORK_ROLES`.
+    #[test]
+    fn role_of_agrees_with_the_worker() {
+        let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../src/worker/work.ts")).unwrap();
+        let table = src.split("export const WORK_ROLES").nth(1).unwrap();
+        let table = &table[table.find("= [").unwrap() + 3..table.find("\n];").unwrap()];
+        let mut seen = 0;
+        for line in table.lines().map(str::trim).filter(|l| l.starts_with('[')) {
+            let cells: Vec<&str> = line
+                .trim_start_matches('[')
+                .trim_end_matches("],")
+                .split(", ")
+                .map(|c| c.trim_matches('"'))
+                .collect();
+            let [level, children, repo, in_my_story, want] = cells[..] else {
+                panic!("a WORK_ROLES line of another shape: {line}");
+            };
+            let role = role_of(true, repo != "null", Some(level), children == "true");
+            let got = match role {
+                Role::Worker if in_my_story == "true" => "lane_task",
+                Role::Worker => "worker",
+                Role::Lane => "lane",
+                Role::Lead => "lead",
+                Role::Skip | Role::Workdir => "null",
+            };
+            assert_eq!(got, want, "{line}");
+            seen += 1;
+        }
+        assert!(seen >= 10, "WORK_ROLES has {seen} cases");
+    }
+
     #[test]
     fn the_sweep_removes_closed_and_gone_tasks_worktrees_only() {
         let boards = vec!["COPL".to_string(), "WRD".to_string()];

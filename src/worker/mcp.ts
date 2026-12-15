@@ -76,6 +76,7 @@ import {
   type Viewer,
 } from "@/domain/types";
 import { CORS_HEADERS } from "./oauth";
+import type { Work } from "./work";
 
 /** The app's API, as the connected user. Resolves to the parsed JSON; throws on an error status. */
 export type ApiCall = <T>(method: string, path: string, body?: unknown) => Promise<T>;
@@ -1443,20 +1444,25 @@ const TOOLS: Tool[] = [
   {
     name: "claim_task",
     title: "Claim a task",
-    description: `Take a task: the way to start work on it, for everyone. Needs the editor role and a read and write connection. Over a supervised run's connection (something launched you through it) the claim is that run's; over any other connection it is this connection's interactive run, which the first claim makes (whoami shows it then). An unassigned task is assigned to you; one assigned to you (with or without others) is fine; one assigned only to others is refused, as is a closed task. A task has at most one live claim: refused while another run or chat session holds it, replaced once that claim lapses or its run ends; claiming again with the same run just renews it. Moves the task to the board's first active stage unless it is in one already, and its parents follow (see the guide). The claim lasts while this connection keeps calling (any call renews it; in Claude Code the heartbeat hook does on every tool use) and lapses after ${RUN_LEASE_MS / 60_000} quiet minutes for a supervised run, ${INTERACTIVE_LEASE_MS / 60_000} for an interactive one; it ends when the run finishes, the task closes or moves to blocked, or you come off its assignees, and with release_task. Returns { claimed: summary } (with claimed_by, run and run_kind), plus also_moved for parents that moved. A task waits for the tasks it depends on: it can't be claimed while any of them is open, except by the supervised run holding its story (its lane) when each open one is a task of the same story with commits pushed on the story's branch (a branch named with the story's key whose pushed commits name the task), which is how a lane builds a story on one branch. A story's tasks belong to the run that holds the story: while another run or chat session has a live claim on its open parent story, a task is refused, and while another one holds one of a story's open tasks, the story is refused. A refusal says why in its first words, "Not claimed (closed)", "(assigned_elsewhere)", "(claimed)", "(waiting)" or "(lane)", and what to do instead: on a task that isn't yours you can still answer in its comments.`,
+    description: `Take a task: the way to start work on it, for everyone. Needs the editor role and a read and write connection. Over a supervised run's connection (something launched you through it) the claim is that run's; over any other connection it is this connection's interactive run, which the first claim makes (whoami shows it then). An unassigned task is assigned to you; one assigned to you (with or without others) is fine; one assigned only to others is refused, as is a closed task. A task has at most one live claim: refused while another run or chat session holds it, replaced once that claim lapses or its run ends; claiming again with the same run just renews it. Moves the task to the board's first active stage unless it is in one already, and its parents follow (see the guide). The claim lasts while this connection keeps calling (any call renews it; in Claude Code the heartbeat hook does on every tool use) and lapses after ${RUN_LEASE_MS / 60_000} quiet minutes for a supervised run, ${INTERACTIVE_LEASE_MS / 60_000} for an interactive one; it ends when the run finishes, the task closes or moves to blocked, or you come off its assignees, and with release_task. Returns { claimed: summary } (with claimed_by, run and run_kind), plus also_moved for parents that moved, and on a board with code work { role, integrate } and rules: how this kind of work is done and finished, in markdown, which you follow (role worker: a lone task, its own PR or a fast-forward of main as integrate says; lane: a story you do task by task; lane_task: a task of your story's lane; lead: planned into children, not coded; none for a milestone or a board without code). A task waits for the tasks it depends on: it can't be claimed while any of them is open, except by the supervised run holding its story (its lane) when each open one is a task of the same story with commits pushed on the story's branch (a branch named with the story's key whose pushed commits name the task), which is how a lane builds a story on one branch. A story's tasks belong to the run that holds the story: while another run or chat session has a live claim on its open parent story, a task is refused, and while another one holds one of a story's open tasks, the story is refused. A refusal says why in its first words, "Not claimed (closed)", "(assigned_elsewhere)", "(claimed)", "(waiting)" or "(lane)", and what to do instead: on a task that isn't yours you can still answer in its comments.`,
     inputSchema: { type: "object", properties: { task: TASK }, required: ["task"], additionalProperties: false },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
     async run(args, ctx) {
       const { detail, task } = await loadTask(ctx, args.task);
-      let claimed: TaskWrite;
+      let claimed: TaskWrite & { work?: Work };
       try {
-        claimed = await ctx.call<TaskWrite>("POST", `/api/tasks/${task.id}/claim`);
+        claimed = await ctx.call<TaskWrite & { work?: Work }>("POST", `/api/tasks/${task.id}/claim`);
       } catch (error) {
         /* Say why in a word the assistant can act on, and what to do instead. */
         if (!(error instanceof CallError) || !error.code || !Object.hasOwn(CLAIM_REFUSED, error.code)) throw error;
         throw new Error(`Not claimed (${error.code}): ${error.message}. ${CLAIM_REFUSED[error.code as ClaimRefusal]}`);
       }
-      return { claimed: summarize(detail, claimed, ctx.origin), ...alsoMoved(detail, claimed.alsoMoved) };
+      return {
+        claimed: summarize(detail, claimed, ctx.origin),
+        ...alsoMoved(detail, claimed.alsoMoved),
+        /* COPL-305: how this kind of code work is done and finished, so a chat session needn't dig it out of the guide. */
+        ...(claimed.work ? { work: { role: claimed.work.role, integrate: claimed.work.integrate }, rules: claimed.work.rules } : {}),
+      };
     },
   },
   {
