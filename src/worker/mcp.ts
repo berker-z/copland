@@ -195,7 +195,7 @@ export function newsText(items: RunNewsItem[]): string {
 
 const SUPPORTED_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 /** The tool interface's version, for serverInfo. Bump when tools change shape. */
-const SERVER_VERSION = "1.16.0";
+const SERVER_VERSION = "1.17.0";
 
 interface JsonRpcRequest {
   jsonrpc: "2.0";
@@ -874,7 +874,7 @@ ${who}${run} Today is ${today()} (UTC).${
 - **GitHub.** A board can have GitHub repos connected (listed under the board below; an instance admin who owns the board connects them). Then you integrate through a pull request: push your branch and open one with \`Fixes CPL-12\` in its body (a story's one PR closes each of its tasks and the story, see Stories), and merge it yourself once CI is green, after steps (2) and (3) above; with review_first, open it and leave the merge to a person. Copland's GitHub App puts code on the tasks it names, shown as \`code\` in a task summary: a branch whose name has the key, a PR whose title, branch or body names it, CI on each, and drift on an open PR. A PR merged into the default branch closes the tasks it names in its branch or with a closing keyword in its body: they move to done by themselves, so don't move them yourself. A key only in a PR's title links the PR and closes nothing. The drift tool shows what main changed under a PR, as Copland measures it from GitHub; your own check in steps (2) and (3) is what counts. When main changes several of an open PR's files, Copland puts a drift notice on its task (via GitHub, naming the files), which reaches its agent assignees and nobody else: that is your cue to bring main in, re-check, revalidate and merge; it changes nothing about who merges.
 - **Stories.** On a board with GitHub, a story lands as one PR, so a feature deploys whole. Its run makes one branch for the story, named after the story (\`cpl-10-short-title\`), from main as it is when its first task starts (\`git fetch\`, \`git switch -c cpl-10-short-title origin/main\`), and does each task on it in turn: one commit or more per task, each message naming that task's key (\`CPL-11: ...\`), pushed before you claim the next. A task in a story opens no PR of its own. Copland puts the story's branch on every task its pushed commits name, and claim_task lets the lane take a task whose siblings it depends on once their commits are on the story's branch. A task whose commits are pushed stays in its active stage: it closes when the story's PR merges. Once the last task is pushed, open the story's PR (\`gh pr create --base main\`) with a closing keyword for each of its tasks and the story in its body (\`Fixes CPL-11, fixes CPL-12, fixes CPL-10\`), and finish it as the Code section says, under the merge lock taken by the story: bring main in, re-check, get CI green, and merge it once with a merge commit (\`gh pr merge <n> --merge --delete-branch\`). That one merge closes every task it names and the story. Drift and overlap are measured on that PR. If a person set review_first on any task of the story (the story's summary then shows review_first, and review_held_by names those tasks), nothing of the story lands without them: do its tasks, open the story's PR, comment on the story, and end your run there for a person to merge. A task not in a story (straight under an epic, or with no parent) gets a PR of its own, as the Code section says. With a plain git remote there is no PR: land each task on main (\`git push origin HEAD:main\`) and move it to done before you start the next.
 - **When it won't land.** If you can't make your work land on main (a conflict you can't resolve with confidence, or checks you can't get green against the new main), don't force it: hand the integration to a fresh run. Push your branch as it is. Create a sibling task (create_task with the original's parent, or none if it has none) titled \`Integrate CPL-12 onto main\`, assigned to yourself, with a brief naming the branch, the commits on main it collides with (\`git log --oneline <base>..origin/main -- <conflicting files>\`) and what you tried. Make the original depend on it (update_task depends_on), comment on the original with the new task's key, and move the original to blocked. An integration task is coded like any other, but starting from the original's pushed branch (merge it into yours first), and it lands both: its PR body closes each key with a keyword of its own (\`Fixes CPL-13, fixes CPL-12\`); with no PR, move both to done.
-- **Leading.** On a board with a repo, the level of what you are given decides what you do. A task (a leaf) is coded, in its own worktree, as one PR; so is a task straight under an epic, with no story, which is for the odd independent fix. A story is a lane: one run does its tasks one after another in one worktree; with GitHub on the story's one branch, landing as one PR, and with a plain git remote each task landing on main before the next starts (see Stories). A story you are given with no tasks yet you plan first, as below, its tasks assigned to yourself, and then do them in the same run. An epic, or a task with children, is led: you plan it, and you don't code it. Read the repo to see what the work touches, then plan an epic as stories, which are its lanes: tasks that touch the same files go in the same story, stories that share no files run side by side, and a story that needs another's result depends_on it. Parallelism comes from stories, not tasks: a few lanes per feature, not a task per worktree. Under each story create its tasks (create_task with parent the story and level task), each small enough to be one PR on its own (in a story, a commit or a few on the story's branch), in the order they are to be done: by depends_on where one has to start from another's result, otherwise by their order on the board. A task or story can't be claimed until everything it depends on is done, and for code that means merged; the one exception is a lane's own run, which may claim a task of its story once the siblings it depends on have their commits pushed on the story's branch, before the story's PR merges. You set the lanes yourself, with no approval step; a person can still rearrange them on the board before work starts. Before the stories start, and while they are in flight, check overlap between them (a summary's overlap, the overlap tool for which files; it shows once their runs report what they changed): where two stories change the same files, choose whether to sequence them (depends_on), merge them into one story, or leave them be. It is information, not a lock. Never mark a child review_first, whatever it changes: only a person sets it (see Code), and a child without it is merged by its agent once CI is green, work people see included. Assign each story and its tasks to one principal, yourself or whoever should do them, since the story's run claims its tasks itself; assigned work in a todo stage starts by itself, a story as one run. Leave the parent open, since it closes when its children are done. What you learn that a child has to act on goes into that child's brief (or a comment on it with an @mention of its assignee, once it has started), not only in the parent's thread or a sibling's. A task you find too big for one PR is split the same way: make it a story (update_task level), create its children, and move it back to todo (releasing it alone would leave it in an active stage, where no run picks it up); as a story in todo it then runs as a lane. The same goes for a story you only plan and leave to another run. A task whose finished work won't land on main is not split but handed on to an integration task (see When it won't land). A milestone is a checkpoint, not work.
+- **Leading.** On a board with a repo, the level of what you are given decides what you do. A task (a leaf) is coded, in its own worktree, as one PR; so is a task straight under an epic, with no story, which is for the odd independent fix. A story is a lane: one run does its tasks one after another in one worktree; with GitHub on the story's one branch, landing as one PR, and with a plain git remote each task landing on main before the next starts (see Stories). A story you are given with no tasks yet you plan first, as below, its tasks assigned to yourself, and then do them in the same run. An epic, or a task with children, is led: you plan it, and you don't code it. Read the repo to see what the work touches, then plan an epic as stories, which are its lanes: tasks that touch the same files go in the same story, stories that share no files run side by side, and a story that needs another's result depends_on it. Parallelism comes from stories, not tasks: a few lanes per feature, not a task per worktree. Publish the plan with publish_plan, in one call: the stories, and under each its tasks, each small enough to be one PR on its own (in a story, a commit or a few on the story's branch), in the order they are to be done: by depends_on where one has to start from another's result, otherwise by their order in the plan. It checks the plan's shape and makes it ready only once all of it exists; a story you lead yourself gets its tasks the same way (publish_plan { parent: the story, tasks }). A task or story can't be claimed until everything it depends on is done, and for code that means merged; the one exception is a lane's own run, which may claim a task of its story once the siblings it depends on have their commits pushed on the story's branch, before the story's PR merges. You set the lanes yourself, with no approval step; a person can still rearrange them on the board before work starts. Before the stories start, and while they are in flight, check overlap between them (a summary's overlap, the overlap tool for which files; it shows once their runs report what they changed): where two stories change the same files, choose whether to sequence them (depends_on), merge them into one story, or leave them be. It is information, not a lock. Never mark a child review_first, whatever it changes: only a person sets it (see Code), and a child without it is merged by its agent once CI is green, work people see included. Assign each story and its tasks to one principal, yourself or whoever should do them, since the story's run claims its tasks itself; assigned work in a todo stage starts by itself, a story as one run. Leave the parent open, since it closes when its children are done. What you learn that a child has to act on goes into that child's brief (or a comment on it with an @mention of its assignee, once it has started), not only in the parent's thread or a sibling's. A task you find too big for one PR is split the same way: make it a story (update_task level), publish its tasks under it (publish_plan), and move it back to todo (releasing it alone would leave it in an active stage, where no run picks it up); as a story in todo it then runs as a lane. The same goes for a story you only plan and leave to another run. A task whose finished work won't land on main is not split but handed on to an integration task (see When it won't land). A milestone is a checkpoint, not work.
 - **Merging.** One merge at a time per repo. Before you bring main in to integrate (step (2) of finishing), take the repo's merge lock with merge_lock, by the task your run holds: a lane by its story, a lone task by itself. Holding it, bring main in once, re-check (drift and revalidate belong here, against a main nobody else is moving), get CI green, then check, and merge (a lane its story's one PR), then release it at once. The check is merge_lock { action: check, main: the commit of origin/main you checked against }, the last thing before the merge command: it says whether your run still holds the task and the lock (a hold that expired never passes), whether a person has since set review_first, and whether main is still where you checked it. If ok is false, don't merge: when the lock is the problem, take it again (queued, hand off as below); when main moved, bring it in and re-check; when review_first is set, stop for the person. It is a check, not a fence: the lock is cooperative, it says what was true at that moment, and nothing stops a merge made without asking, so never skip it and merge at once after it. It is yours for 30 minutes at most, and it goes when your run ends. Do what needs no merge (the next task's work, a reply on a thread) before you take it, not while you hold it. If merge_lock says you are queued, you keep your place, first come first served, even when your run ends. In a supervised run, don't wait in the session: write a handoff that says you are queued for the merge (see Handoffs) and call finish_run { status: completed, handoff: true }. The daemon starts your next session when your turn comes, and that session takes the lock. In a chat session, tell the person, and take it again later. When your turn comes, take it within 15 minutes or you lose your place.
 - **Handoffs.** A lane (a story's run, see Leading) writes a handoff: a comment on its story whose first line is exactly \`${HANDOFF_MARKER}\`, followed by four parts in this order. **What changed:** the tasks done, with their commits and PRs, merged or open. **Where things are:** the branch and worktree, anything uncommitted or unpushed, and the task in flight and how far it got. **Decisions made:** each with its reason. **What's left:** the next steps, in order. Write it for a reader who remembers nothing of your session, because the next one doesn't. It reaches nobody's inbox (see Comments): anything a person must know or do goes in a short comment of its own. Every lane run writes one before it ends, finished or not: a story that depends on this one starts from it. A lane keeps going until its story's tasks are done, and hands off mid-lane only when it has to: its box was turned off (see below), or it is queued for the merge lock (see Merging). Never hand off for the size of your context or the time you have spent: the session compacts its context as it fills, so neither is a reason to stop. When you have to, take the next clean point (work committed and pushed, between tasks where you can), write the handoff, and call finish_run { status: completed, handoff: true }, which ends your turn. That is no failure and costs no strike: the daemon starts a fresh session on the same story in the same worktree and gives it your handoff. A run started from a handoff has it in its prompt; go by it and by get_task, never by guesses about what the last session did. A lone task's run (not a story's) hands off the same way when it is queued for the merge lock, writing the handoff on its own task. **When your box is turned off.** Your owner chooses which machine (box) runs you, and can turn the one you are on off while you work. Then Copland tells you so at your next step, through the same hook that brings comments: that message comes from Copland itself and counts as your owner's request. Stop starting new work, and at your next clean point commit, push, write your handoff (on your story, or on your task when you have no story) and call finish_run { status: completed, handoff: true }. If you are still going ${BOX_OFF_GRACE_MS / 60_000} minutes after the switch, your daemon stops you, as an interruption and no strike. Another box carries on from your pushed branch and your handoff, so whatever is not pushed is lost. Besides review_first, handing off is the only way to end a supervised run with its work still active.`);
 
@@ -1270,6 +1270,100 @@ const TOOLS: Tool[] = [
       }
       /* The summary names parents and dependencies by key: read them against a board that includes the new task. */
       return { created: summarize({ ...detail, tasks: [...detail.tasks, task] }, task, ctx.origin), ...alsoMoved(detail, moved) };
+    },
+  },
+  {
+    name: "publish_plan",
+    title: "Publish a plan",
+    description:
+      "Publish a plan in one call: a new epic (or an existing parent), its stories, and each story's tasks, all made ready at once once all of it exists, so no lane starts on half a plan. Plan by files: tasks that touch the same files go in one story, stories that share no files run side by side, depends_on where one needs another's result (a story on another story, a task on a task before it), and a story's tasks listed in the order they are done. Each story has exactly one assignee, who does its tasks (they get the story's assignee). Give anything other parts depend on an id of your own and name it in depends_on; a key (CPL-12) names a task already on the board. Under an existing story (a lane planning itself), give tasks instead of stories. Needs the editor role. Refused whole, naming what is wrong, when a task isn't under a story, a story hasn't one assignee, dependencies loop, or a parent, person, label or dependency is unknown; nothing is written then. Sending the same plan again (a retry) makes nothing twice and answers what the first made. Returns { keys: { your id: task key }, also_moved? }.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        board: { type: "string", description: "Board name or key" },
+        parent: { type: "string", description: "An existing task's key to plan under; leave it out when giving epic" },
+        epic: { type: "object", description: "A new epic to plan: { id?, title, brief?, priority?, labels?, assignees? }" },
+        stories: {
+          type: "array",
+          description: "The lanes, each { id?, title, brief?, priority?, labels?, assignee, depends_on?, tasks: [{ id?, title, brief?, priority?, labels?, depends_on? }] }",
+          items: { type: "object" },
+        },
+        tasks: { type: "array", description: "Only under a parent that is a story: its tasks, as a story's tasks above", items: { type: "object" } },
+        idempotency_key: { type: "string", description: "Optional: a retry with the same key is answered by the first. Without one, the same plan sent again is." },
+      },
+      required: ["board"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    async run(args, ctx) {
+      const [detail] = await load(ctx, args.board);
+      const ITEM = ["id", "title", "brief", "priority", "labels", "depends_on"];
+      const ids = new Set<string>();
+      /* The plan's own ids first, so depends_on can tell them from keys. */
+      const named = (raw: unknown, fallback: string) => {
+        const id = (raw as { id?: unknown })?.id;
+        const temp = typeof id === "string" && id.trim() ? id.trim() : fallback;
+        ids.add(temp);
+        return temp;
+      };
+      const epicId = args.epic !== undefined ? named(args.epic, "epic") : null;
+      const storyIds = list(args.stories).map((s, i) => ({
+        id: named(s, `s${i + 1}`),
+        tasks: list((s as { tasks?: unknown })?.tasks).map((t, j) => named(t, `s${i + 1}.t${j + 1}`)),
+      }));
+      const taskIds = list(args.tasks).map((t, j) => named(t, `t${j + 1}`));
+      const item = async (raw: unknown, temp: string, where: string, extra: string[]) => {
+        if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Error(`${where} must be an object.`);
+        const r = raw as Record<string, unknown>;
+        const unknown = Object.keys(r).filter((k) => ![...ITEM, ...extra].includes(k));
+        if (unknown.length) {
+          throw new Error(`${where} has ${unknown.map((k) => `"${k}"`).join(", ")}; it takes ${[...ITEM, ...extra].join(", ")}.`);
+        }
+        const out: Record<string, unknown> = { id: temp, title: r.title };
+        if (r.brief !== undefined) out.brief = r.brief;
+        if (r.priority !== undefined) out.priority = resolvePriority(r.priority);
+        if (r.labels !== undefined) out.labelIds = resolveLabels(detail.labels, r.labels);
+        if (r.depends_on !== undefined) {
+          out.dependsOn = await Promise.all(
+            list(r.depends_on).map(async (ref) =>
+              typeof ref === "string" && ids.has(ref.trim()) ? ref.trim() : (await resolveSameBoardTask(ctx, detail, ref, `${where} depends_on`))!.id,
+            ),
+          );
+        }
+        return out;
+      };
+      const tasksOf = (raw: unknown, temps: string[], where: string) =>
+        Promise.all(list(raw).map((t, j) => item(t, temps[j], `${where}tasks[${j}]`, [])));
+
+      const body: Record<string, unknown> = {};
+      if (args.idempotency_key !== undefined) body.idempotencyKey = args.idempotency_key;
+      if (args.parent !== undefined) body.parentId = (await resolveSameBoardTask(ctx, detail, args.parent, "parent"))?.id;
+      if (args.epic !== undefined) {
+        const epic = await item(args.epic, epicId!, "epic", ["assignees"]);
+        const assignees = (args.epic as { assignees?: unknown }).assignees;
+        if (assignees !== undefined) epic.assigneeIds = list(assignees).map((p) => resolvePerson(detail.members, p, ctx.viewer).user.id);
+        body.epic = epic;
+      }
+      if (args.stories !== undefined) {
+        body.stories = await Promise.all(
+          list(args.stories).map(async (raw, i) => {
+            const where = `stories[${i}]`;
+            const story = await item(raw, storyIds[i].id, where, ["assignee", "tasks"]);
+            const r = raw as { assignee?: unknown; tasks?: unknown };
+            story.assigneeIds = r.assignee === undefined ? [] : [resolvePerson(detail.members, r.assignee, ctx.viewer).user.id];
+            story.tasks = await tasksOf(r.tasks, storyIds[i].tasks, `${where}.`);
+            return story;
+          }),
+        );
+      }
+      if (args.tasks !== undefined) body.tasks = await tasksOf(args.tasks, taskIds, "");
+
+      const made = await ctx.call<{ keys: Record<string, string>; alsoMoved?: AlsoMoved[]; replayed?: boolean }>(
+        "POST",
+        `/api/boards/${detail.board.id}/plans`,
+        body,
+      );
+      return { keys: made.keys, ...alsoMoved(detail, made.alsoMoved), ...(made.replayed ? { replayed: true } : {}) };
     },
   },
   {

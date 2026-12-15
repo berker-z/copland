@@ -80,6 +80,7 @@ import {
 import { deleteBoardDoc, getBoardDoc, patchBoardDoc, postBoardDoc, putBoardNotes } from "./routes/docs";
 import { deleteComment, getComments, getTaskEvents, patchComment, postComment } from "./routes/comments";
 import { deleteLabel, deleteStage, patchLabel, patchStage, postLabel, postStage, putStageOrder } from "./routes/stages";
+import { postPlan } from "./routes/plans";
 import { deleteTask, getDependents, getTask, patchTask, postTask } from "./routes/tasks";
 import { getMyWork, getReady } from "./routes/work";
 import { getWired } from "./routes/wired";
@@ -314,6 +315,10 @@ const api = new Router<Ctx>()
 
   .on("POST", "/api/boards/:id/tasks", ({ request, env, viewer, changes }, { id }) =>
     postTask(request, env, viewer, id, changes),
+  )
+  /* A whole plan in one write, ready only once all of it exists (COPL-303). */
+  .on("POST", "/api/boards/:id/plans", ({ request, env, viewer, changes }, { id }) =>
+    postPlan(request, env, viewer, id, changes),
   )
   /* Before /api/tasks/:id, which would otherwise take "mine" for a task. */
   .on("GET", "/api/tasks/mine", ({ env, viewer }) => getMyWork(env, viewer))

@@ -90,7 +90,7 @@ t("a lone task gets no handoff format", !lone?.rules.includes("## Handoff"));
 
 const story = await work("story");
 t("a story is a lane, through one PR", story?.role === "lane" && story.integrate === "pr");
-t("its rules have the story's branch, the one PR closing every task, the merge commit, the handoff", !!story && ["bb-2-short-title", "fixes BB-2", "--merge", "## Handoff", "list_tasks { parent: BB-2 }"].every((s) => story.rules.includes(s)));
+t("its rules have the story's branch, the one PR closing every task, the merge commit, the handoff", !!story && ["bb-2-short-title", "fixes BB-2", "--merge", "## Handoff", "list_tasks { parent: BB-2 }", "publish_plan { parent: BB-2, tasks }"].every((s) => story.rules.includes(s)));
 t("a story with a review_first task says a person merges its PR", !!story?.rules.includes("review_first is set on this story's work"));
 
 const taskOf = await work("a");
@@ -99,6 +99,7 @@ const theirs = await work("x");
 t("a task of a story that isn't mine is a lone worker's, as the daemon runs it", theirs?.role === "worker");
 const epic = await work("epic");
 t("an epic is led, not coded, with no word of a turn to move work back", epic?.role === "lead" && !!epic.rules.includes("planned, not coded") && !epic.rules.includes("Your run ends"));
+t("and plans in one publish_plan", !!epic?.rules.includes("publish_plan { parent: BB-5 }"));
 t("so is a task with children", (await work("big"))?.role === "lead");
 t("a milestone gets no rules", (await work("mile")) === undefined);
 const reviewed = await work("reviewed");

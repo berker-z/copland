@@ -150,7 +150,7 @@ export function workRules(r: RulesInput): string {
   }
 
   if (r.role === "lane") {
-    const order = `Take its open tasks (list_tasks { parent: ${r.key} }) in order: after the tasks each depends on, then as they stand on the board. With none, plan them first: create_task with parent ${r.key}, level task, assigned to yourself, depends_on where one needs another's result, then do them in this run.`;
+    const order = `Take its open tasks (list_tasks { parent: ${r.key} }) in order: after the tasks each depends on, then as they stand on the board. With none, plan them first in one publish_plan { parent: ${r.key}, tasks }, in the order they are done, depends_on where one needs another's result (they get the story's assignee), then do them in this run.`;
     const each = pr
       ? `One branch for the whole story, named after it (\`${r.key.toLowerCase()}-short-title\`): make it from origin/main as it is now for the first task (\`git fetch\`, \`git switch -c <branch> origin/main\`) and stay on it. For each task: claim_task it, do it, commit (every message naming that task's key) and push before you claim the next. A task opens no PR of its own, and stays active once pushed: it closes when the story's PR merges. ${TESTS}`
       : `Each task gets its own branch, named after it, from origin/main as it is when that task starts. For each task: claim_task it, do it, and land it on main by fast-forward as below, moving it to done, before you start the next. ${TESTS}`;
@@ -180,9 +180,9 @@ export function workRules(r: RulesInput): string {
 
   /* No word of the turn: a lead plans and leaves its task open, so there is nothing to move back. */
   return [
-    `**Rules for ${r.key}:** planned, not coded. Read ${r.repo} to see what the work touches, then plan it into children on the board (create_task with parent set), never as a list in a brief. Leave ${r.key} open: it closes when its children are done.`,
+    `**Rules for ${r.key}:** planned, not coded. Read ${r.repo} to see what the work touches, then publish the whole plan in one publish_plan { parent: ${r.key} }, never as a list in a brief: it makes every part ready at once, so no lane starts on half a plan. Leave ${r.key} open: it closes when its children are done.`,
     "An epic is planned as stories, which are lanes: tasks that touch the same files go in the same story, stories that share no files run side by side, and a story that needs another's result depends_on it. Under each story, its tasks (level task), each a commit or a few, in the order they are to be done, by depends_on where one starts from another's result. A task with children is planned the same way, into tasks (or stories, when they split into lanes).",
-    "Assign each story and its tasks to one principal, yourself or whoever should do them: assigned work in a todo stage starts by itself, a story as one run. Never set review_first on a child. Check overlap between stories (the overlap tool) and sequence, merge or leave them. What a child has to act on goes into its brief.",
+    "Give each story one assignee, yourself or whoever should do it: its tasks get the story's assignee, and assigned work starts by itself, a story as one run. Never set review_first on a child. Check overlap between stories (the overlap tool) and sequence, merge or leave them. What a child has to act on goes into its brief.",
   ].join("\n\n");
 }
 

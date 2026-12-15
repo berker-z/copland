@@ -371,7 +371,7 @@ pub fn prompt(
             /* A lead (COPL-87): an epic or story, or a task with children, is planned, not coded. */
             /* A lane (COPL-236): a story's tasks, one at a time, in one worktree, one PR each. */
             Some(ws) if ws.lane => format!(
-                "You are @{handle} running {task_key} as a lane: a story whose tasks you do yourself, one after another, in this one git worktree of {repo} (now on {branch}, {target} at {base}). {read} List its open tasks with list_tasks {{ parent: {task_key} }}, taking them in order: after the tasks each depends on (depends_on), then as they stand on the board. If it has none, plan them first {leading}, assigned to yourself, and then do them in this run. For each task in turn: claim_task it, then {each} Leave {task_key} open: it closes when its tasks are done. Before you end, write a handoff on {task_key} {handoffs}.{reconciled}{handoff} {turn} {only}{quoted_task}",
+                "You are @{handle} running {task_key} as a lane: a story whose tasks you do yourself, one after another, in this one git worktree of {repo} (now on {branch}, {target} at {base}). {read} List its open tasks with list_tasks {{ parent: {task_key} }}, taking them in order: after the tasks each depends on (depends_on), then as they stand on the board. If it has none, plan them first in one publish_plan {{ parent: {task_key}, tasks }}, {leading}, and then do them in this run. For each task in turn: claim_task it, then {each} Leave {task_key} open: it closes when its tasks are done. Before you end, write a handoff on {task_key} {handoffs}.{reconciled}{handoff} {turn} {only}{quoted_task}",
                 repo = ws.repo,
                 branch = ws.branch,
                 target = ws.target,
@@ -399,7 +399,7 @@ pub fn prompt(
                 reconciled = reconciled_note(task_key, owner(handle), ws.reconciled.as_ref()),
             ),
             Some(ws) if ws.read_only => format!(
-                "You are @{handle} leading {task_key}, which is work to plan into tasks, not to code. Your working directory is {repo} at {target} ({base}), read-only: read it to plan. {read} Plan it {leading}: child tasks with parent {task_key}, depends_on where one needs another's result, each assigned. Leave {task_key} open: it closes when its children are done. {only}{quoted_task}",
+                "You are @{handle} leading {task_key}, which is work to plan into tasks, not to code. Your working directory is {repo} at {target} ({base}), read-only: read it to plan. {read} Plan it {leading}, publishing the whole plan in one publish_plan {{ parent: {task_key} }}: its stories, each with one assignee and its tasks in order, depends_on where one needs another's result. Leave {task_key} open: it closes when its children are done. {only}{quoted_task}",
                 repo = ws.repo,
                 target = ws.target,
                 base = &ws.base[..ws.base.len().min(8)],
@@ -1413,6 +1413,7 @@ mod tests {
             None,
         );
         assert!(lead.contains("leading COPL-9") && lead.contains("read-only") && lead.contains("Leading section"));
+        assert!(lead.contains("publish_plan { parent: COPL-9 }"), "{lead}");
         let code = prompt("me/dev", "COPL-9", Brief::Work, Some(&ws), &[], None);
         assert!(code.contains("worktree of o/r on the branch copl-9-x (from origin/main at 01234567)"));
         assert!(code.contains("Code section") && !code.contains("no pull requests"));
@@ -1502,7 +1503,7 @@ mod tests {
 
         let lane = Workspace { lane: true, branch: "HEAD".into(), ..ws.clone() };
         let p = prompt("me/dev", "COPL-9", Brief::Work, Some(&lane), &[], Some(&claimed("lane", Some("lane rules"))));
-        assert!(p.contains("plan them first as the rules below say") && p.contains("claim_task it, then do it as the rules below say."), "{p}");
+        assert!(p.contains("plan them first in one publish_plan { parent: COPL-9, tasks }, as the rules below say") && p.contains("claim_task it, then do it as the rules below say."), "{p}");
         assert!(p.contains("write a handoff on COPL-9 as the rules below say") && !p.contains("guide's"), "{p}");
         assert!(p.ends_with("lane rules"));
 
@@ -2436,7 +2437,7 @@ mod tests {
         for said in [
             "list_tasks { parent: COPL-227 }",
             "depends_on",
-            "plan them first as the copland guide's Leading section says, assigned to yourself",
+            "plan them first in one publish_plan { parent: COPL-227, tasks }",
             "claim_task it",
             "the story's one branch, named after the story",
             "git switch -c <story key>-<short-title> origin/main",
