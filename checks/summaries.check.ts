@@ -2,7 +2,8 @@
    Task summaries leave out what says nothing (COPL-313): summarize() in
    src/worker/mcp.ts sends start, due and assignees only when set, never
    start: null, due: null or assignees: []. Counts stay: comments: 0 is an
-   answer. The task's url is on get_task alone (COPL-315).
+   answer. The task's url is on get_task alone (COPL-315), and status
+   is left to category (COPL-316).
    ----------------------------------------------------------------------------
    Run: npm run check. The routes run for real (checks/worker.ts) on the
    migrations in an in-memory node:sqlite, and get_task, list_tasks, get_board,
@@ -109,6 +110,14 @@ t("nor get_board's", boardTasks.length > 0 && boardTasks.every((s) => !("url" in
 const work = await tool("my_work", {});
 const worked = Object.values(work).flatMap((v) => (Array.isArray(v) ? (v as Array<Record<string, unknown>>) : []));
 t("nor my_work's", worked.length > 0 && worked.every((s) => !("url" in s)));
+
+/* No status beside category (COPL-316): category already says whether it is open. */
+t("get_task has no status", !("status" in bare) && bare.category === "todo");
+t("nor list_tasks' summaries", listed.every((s) => !("status" in s) && typeof s.category === "string"));
+const closed = (await tool("move_task", { task: created.key, stage: "done" })).moved as Record<string, unknown>;
+t("a closed task reads as closed by its category", !("status" in closed) && closed.category === "done");
+const closedListed = ((await tool("list_tasks", { status: "done" })).tasks as Array<Record<string, unknown>>).map((s) => s.key);
+t("the status filter still works on input", JSON.stringify(closedListed) === JSON.stringify([created.key]));
 
 /* --------------------------------------------------------------- report -- */
 
