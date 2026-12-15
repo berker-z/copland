@@ -699,11 +699,15 @@ pub const HOST_OFF: &str = "host_off";
 
 /// What `POST /api/runs` is sent: the client, the machine the run starts on (COPL-179) when
 /// there is a name for it, and its runtime account with this daemon's cap when it is one to share
-/// across machines (COPL-234).
-fn start_run_body(client: &str, host: Option<&str>, on: Option<OnAccount<'_>>) -> serde_json::Value {
+/// across machines (COPL-234), and `steps: false` when its runtime can't report steps (COPL-312), so
+/// Copland doesn't read a run that sends none as possibly stuck.
+fn start_run_body(client: &str, host: Option<&str>, on: Option<OnAccount<'_>>, steps: bool) -> serde_json::Value {
     let mut body = json!({ "client": client });
     if let Some(h) = host {
         body["host"] = json!(h);
+    }
+    if !steps {
+        body["steps"] = json!(false);
     }
     if let Some(on) = on {
         body["account"] = json!(on.account);
@@ -1097,18 +1101,20 @@ impl Api {
     }
 
     /// Start a run with the agent's own token. With an account, refused with `ACCOUNT_FULL` while
-    /// its runs going at once, across the owner's machines, are at the cap.
+    /// its runs going at once, across the owner's machines, are at the cap. `steps` is whether its
+    /// runtime reports steps (`AgentConfig::reports_steps`).
     pub async fn start_run(
         &self,
         token: &Secret,
         client: &str,
         host: Option<&str>,
         on: Option<OnAccount<'_>>,
+        steps: bool,
     ) -> ApiResult<StartedRun> {
         self.send(
             self.http
                 .post(self.url("/api/runs"))
-                .json(&start_run_body(client, host, on)),
+                .json(&start_run_body(client, host, on, steps)),
             token,
         )
         .await
@@ -1288,13 +1294,24 @@ mod tests {
     #[test]
     fn a_run_is_started_naming_its_host_when_there_is_one() {
         assert_eq!(
-            start_run_body("copland-daemon", Some("laptop"), None),
+            start_run_body("copland-daemon", Some("laptop"), None, true),
             json!({ "client": "copland-daemon", "host": "laptop" })
         );
         assert_eq!(
-            start_run_body("copland-daemon", None, None),
+            start_run_body("copland-daemon", None, None, true),
             json!({ "client": "copland-daemon" })
         );
+    }
+
+    /// COPL-312: a runtime that can't report steps says so, as the route reads it.
+    #[test]
+    fn a_run_whose_runtime_cant_report_steps_says_so() {
+        assert_eq!(
+            start_run_body("copland-daemon", Some("laptop"), None, false),
+            json!({ "client": "copland-daemon", "host": "laptop", "steps": false })
+        );
+        let route = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../src/worker/routes/runs.ts")).unwrap();
+        assert!(route.contains("body.steps === false"));
     }
 
     /// COPL-234: the account and the cap go together, named as the route reads them.
@@ -1305,7 +1322,7 @@ mod tests {
             cap: 3,
         };
         assert_eq!(
-            start_run_body("copland-daemon", Some("laptop"), Some(on)),
+            start_run_body("copland-daemon", Some("laptop"), Some(on), true),
             json!({ "client": "copland-daemon", "host": "laptop", "account": "3f2a91c04d5e6b7a", "account_cap": 3 })
         );
         let route = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../src/worker/routes/runs.ts")).unwrap();

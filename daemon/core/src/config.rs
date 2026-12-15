@@ -243,6 +243,44 @@ impl Runtime {
             Runtime::Unknown(name) => name,
         }
     }
+
+    /// Whether a run started with `argv` streams the events the daemon reads its steps from
+    /// (COPL-312, `stream.rs`): Claude Code with `--output-format stream-json --verbose`, Codex
+    /// with `--json` (in its argv or the script a shell runs). A runtime not known here reports
+    /// none.
+    pub fn reports_steps(&self, argv: &[String]) -> bool {
+        match self {
+            Runtime::ClaudeCode => {
+                let stream = argv.windows(2).any(|w| w[0] == "--output-format" && w[1] == "stream-json")
+                    || argv.iter().any(|a| a == "--output-format=stream-json");
+                stream && argv.iter().any(|a| a == "--verbose")
+            }
+            Runtime::Codex => argv.iter().any(|a| a.split_whitespace().any(|w| w == "--json")),
+            Runtime::Unknown(_) => false,
+        }
+    }
+}
+
+/// What a Claude Code command needs to report its steps (COPL-312), for the warning that says so.
+pub const STREAM_FLAGS: &str = "--output-format stream-json --verbose";
+
+impl AgentConfig {
+    /// The commands its runs start, each with the runtime it starts: `command`, and `code_command`
+    /// with `runtime` when there is one.
+    pub fn commands(&self) -> Vec<(Runtime, &[String])> {
+        let mut out = vec![(Runtime::detect(&self.command), self.command.as_slice())];
+        if let Some(code) = &self.code_command {
+            out.push((self.runtime.clone(), code.as_slice()));
+        }
+        out
+    }
+
+    /// Whether its runs report their steps (COPL-312): every command it may start does. Which one
+    /// a run starts is known only after its claim, so one that can't speaks for all, and Copland
+    /// reads no step as no sign of trouble rather than as possibly stuck.
+    pub fn reports_steps(&self) -> bool {
+        self.commands().iter().all(|(r, argv)| r.reports_steps(argv))
+    }
 }
 
 /// `~/…` against $HOME. Anything else as written.
@@ -596,6 +634,38 @@ mod tests {
         assert!(parse(&format!("max_runs_per_account = 0\n{base}")).is_err());
         assert!(parse(&format!("max_runs_per_account = 51\n{base}")).is_err());
         assert!(parse(&format!("{base}account = \"\"\n")).is_err());
+    }
+
+    /// COPL-312: a run reports its steps only when every command the agent may start streams them;
+    /// a `daemon.toml` from before step reporting (`--output-format json`) doesn't.
+    #[test]
+    fn an_agent_reports_steps_only_when_its_commands_stream_them() {
+        let w = tmp();
+        let agent = |command: &str, code: Option<&str>| {
+            let code = code.map(|c| format!("code_command={c}\n")).unwrap_or_default();
+            parse(&format!(
+                "[[agent]]\nurl=\"http://x\"\nhandle=\"a\"\ntoken=\"cpl_a\"\ncommand={command}\nworkdir=\"{w}\"\n{code}"
+            ))
+            .unwrap()
+            .agents
+            .remove(0)
+        };
+        let stream = r#"["claude","-p","{prompt}","--output-format","stream-json","--verbose"]"#;
+        let old = r#"["claude","-p","{prompt}","--output-format","json"]"#;
+        assert!(agent(stream, None).reports_steps());
+        assert!(agent(stream, Some(stream)).reports_steps());
+        assert!(!agent(old, None).reports_steps());
+        assert!(!agent(stream, Some(old)).reports_steps());
+        assert!(!agent(old, Some(stream)).reports_steps());
+        /* stream-json needs --verbose with -p; the = form counts too. */
+        assert!(!agent(r#"["claude","-p","--output-format","stream-json"]"#, None).reports_steps());
+        assert!(agent(r#"["claude","-p","--output-format=stream-json","--verbose"]"#, None).reports_steps());
+        assert!(!agent(r#"["hermes","run"]"#, None).reports_steps());
+        /* The templates setup writes all do. */
+        for r in crate::runtime::Runtime::ALL {
+            assert!(r.kind().reports_steps(&r.command()), "{r:?}");
+            assert!(r.kind().reports_steps(&r.code_command()), "{r:?}");
+        }
     }
 
     /// `runtime =` wins; without it the runtime is read off code_command (else command); a name

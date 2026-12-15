@@ -226,7 +226,9 @@ function Scene({ data, onOpen, instead }: { data: Wired; onOpen: (t: InboxTarget
         ? [dot, [stepLine(t.step), t.stuck ? "text-red" : "text-muted"], [`${elapsed(t.step.at, now)} ago`, "text-faint"]]
         : t.stuck
           ? [dot, ["no step yet", "text-red"]]
-          : [];
+          : t.stepsReported
+            ? []
+            : [dot, ["steps not reported", "text-faint"]];
       const spent = t.costUsd !== null ? dollars(t.costUsd) : t.tokens !== null ? `${tokenCount(t.tokens)} tokens` : null;
       const wide: Part[] = [
         [t.key],
@@ -295,6 +297,7 @@ function Scene({ data, onOpen, instead }: { data: Wired; onOpen: (t: InboxTarget
           </span>
         )}
         {!w.step && w.stuck && <span className="text-red"> · no step yet</span>}
+        {!w.step && !w.stepsReported && <span className="text-faint"> · steps not reported</span>}
         {w.costUsd !== null ? (
           <span className="text-faint"> · {dollars(w.costUsd)}</span>
         ) : (

@@ -1,9 +1,10 @@
 //! Preflight (COPL-161): whether this machine can run its agents, checked before a run finds out.
 //!
-//! Six kinds of check, each a [`Check`] with a status, a one-line detail and, when there is a way
+//! Seven kinds of check, each a [`Check`] with a status, a one-line detail and, when there is a way
 //! out, a [`Fix`]:
 //!
 //! - each runtime the agents start is on PATH and logged in (`claude auth status`, `codex login status`);
+//! - each Claude Code command streams its steps (`--output-format stream-json --verbose`, COPL-312);
 //! - git is there and has a name and an email to commit as (global or system config);
 //! - git can reach GitHub over https without asking: its credential helper has a login for github.com;
 //! - `code_dir` is there (or can be made), is writable, and a git worktree can be made in it;
@@ -30,7 +31,7 @@ use tokio::process::Command;
 
 use crate::agent::whoami;
 use crate::api::{Api, RepoCapability, RuntimeCapability};
-use crate::config::{AgentConfig, Config, Runtime};
+use crate::config::{AgentConfig, Config, Runtime, STREAM_FLAGS};
 use crate::runner::locate;
 
 /// How long any program a check starts may take before the check counts it as failed.
@@ -214,6 +215,7 @@ pub async fn run(config: &Config) -> Vec<Check> {
         },
     );
     let mut checks = runtimes;
+    checks.extend(config.agents.iter().filter_map(steps));
     for mut c in [git, github, code] {
         if !coding && c.status == Status::Fail {
             c.status = Status::Warn;
@@ -252,6 +254,29 @@ pub async fn runtimes(agents: &[AgentConfig]) -> Vec<Check> {
         out.push(c);
     }
     out
+}
+
+/// A warning for an agent with a Claude Code command that doesn't stream its steps (COPL-312): a
+/// `daemon.toml` from before step reporting says `--output-format json`, so its runs report no
+/// step, and the app says so instead of what they are doing. None when every one streams them.
+pub fn steps(agent: &AgentConfig) -> Option<Check> {
+    /* commands() is `command`, then `code_command` when there is one. */
+    let quiet: Vec<&str> = ["command", "code_command"]
+        .into_iter()
+        .zip(agent.commands())
+        .filter(|(_, (r, argv))| *r == Runtime::ClaudeCode && !r.reports_steps(argv))
+        .map(|(key, _)| key)
+        .collect();
+    (!quiet.is_empty()).then(|| {
+        Check::warn(
+            format!("steps @{}", agent.handle),
+            format!("{} without stream-json: its runs report no steps", quiet.join(" and ")),
+        )
+        .with_fix(Fix::manual(format!(
+            "add `{STREAM_FLAGS}` to {} in daemon.toml (in place of `--output-format json`), then restart the daemon",
+            quiet.join(" and ")
+        )))
+    })
 }
 
 /// The runtimes an agent starts, with the argv each starts with: `command`'s, and `code_command`'s
@@ -1510,5 +1535,40 @@ mod tests {
         agent.code_command = Some(argv(&["sh"]));
         agent.runtime = Runtime::detect(&argv(&["sh"]));
         assert_eq!(runtime_capabilities(&agent).await, [said("sh", true, true)]);
+    }
+
+    /// COPL-312: a Claude Code command without stream-json is warned about, naming which and the fix.
+    #[test]
+    fn a_claude_command_without_stream_json_is_warned_about() {
+        let argv = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let stream = argv(&["claude", "-p", "{prompt}", "--output-format", "stream-json", "--verbose"]);
+        let old = argv(&["claude", "-p", "{prompt}", "--output-format", "json"]);
+        let mut agent = AgentConfig {
+            url: "http://127.0.0.1:9".into(),
+            handle: "me/dev".into(),
+            token: crate::config::Secret::new("cpl_x"),
+            command: stream.clone(),
+            workdir: std::env::temp_dir(),
+            client: "test".into(),
+            code_command: None,
+            writable: Vec::new(),
+            runtime: Runtime::ClaudeCode,
+            code_dir: "/tmp/copland-code".into(),
+            max_runs: 1,
+            account: None,
+        };
+        assert_eq!(steps(&agent), None);
+        agent.code_command = Some(old.clone());
+        let c = steps(&agent).unwrap();
+        assert_eq!(c.status, Status::Warn);
+        assert_eq!(c.name, "steps @me/dev");
+        assert!(c.detail.starts_with("code_command without stream-json"), "{}", c.detail);
+        assert!(c.fix.unwrap().description.contains(STREAM_FLAGS));
+        agent.command = old;
+        agent.code_command = None;
+        assert!(steps(&agent).unwrap().detail.starts_with("command without"));
+        /* Another runtime isn't Claude Code's to warn about. */
+        agent.command = argv(&["hermes", "run"]);
+        assert_eq!(steps(&agent), None);
     }
 }

@@ -122,7 +122,7 @@ export const STEP_TOOL_MAX = 60;
 export const STEP_TARGET_MAX = 80;
 /** A run on the same step this long reads as possibly stuck. */
 export const STEP_STUCK_MS = 10 * 60 * 1000;
-/** A supervised run that has sent no step this long after it started reads as possibly stuck. */
+/** A supervised run that has sent no step this long after it started reads as possibly stuck, unless its launcher said it can't report steps. */
 export const NO_STEP_STUCK_MS = 5 * 60 * 1000;
 /** A run's steps tell its owner's tabs at most once in this long (POST /api/runs/:id/steps). */
 export const STEP_TELL_MS = 5 * 1000;
@@ -178,15 +178,18 @@ export function keepSteps(kept: RunStep[], added: RunStep[]): RunStep[] {
  * Whether a running run looks stuck (COPL-277): on the same step for
  * STEP_STUCK_MS, or, for a supervised run, no step at all NO_STEP_STUCK_MS
  * after it started. An interactive run that never sent a step is a chat
- * session without the reporting, not stuck. An ended run is never stuck.
+ * session without the reporting, not stuck, and so is a supervised run
+ * whose launcher said at its start that its runtime can't report steps
+ * (COPL-312: a Claude Code command without stream-json). An ended run is
+ * never stuck.
  */
 export function runStuck(
-  r: { status: "running" | RunEnding | RunStatus; kind: RunKind; startedAt: string; stepAt: string | null },
+  r: { status: "running" | RunEnding | RunStatus; kind: RunKind; startedAt: string; stepAt: string | null; stepsReported: boolean },
   now = Date.now(),
 ): boolean {
   if (r.status !== "running") return false;
   if (r.stepAt) return Date.parse(r.stepAt) + STEP_STUCK_MS < now;
-  return r.kind === "supervised" && Date.parse(r.startedAt) + NO_STEP_STUCK_MS < now;
+  return r.kind === "supervised" && r.stepsReported && Date.parse(r.startedAt) + NO_STEP_STUCK_MS < now;
 }
 
 /** "edit src/x.ts": a step the way the app says it. */

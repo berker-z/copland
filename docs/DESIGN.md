@@ -305,11 +305,14 @@ The daemon's window keeps a copy of the table in `daemon/box/src/theme.rs`; add 
   `border-divider` rule: a `text-faint` head ("run 8f31 on wired · 12m · 14 steps
   · $0.84 · …", then "· possibly stuck" in `text-red`), and one line per
   step, newest first, the newest in `text-ink`, each with how long ago in
-  `text-faint`.
+  `text-faint`; with none, "no steps reported yet", or "steps not
+  reported" for a run whose launcher can't report them (COPL-312).
 - The /wired status strip's now-line for a running agent (COPL-278): its
   name, a `text-yellow` ● (`text-red` when it looks stuck), the task, the
   box in `text-faint`, the elapsed time, then the current step and how
-  long ago in `text-muted` (`text-red` when stuck, cut to 28 characters),
+  long ago in `text-muted` (`text-red` when stuck, cut to 28 characters;
+  with no step, "no step yet" in `text-red` when stuck, "steps not
+  reported" in `text-faint` when its launcher can't report them),
   and the cost so far in `text-faint` (the tokens so far while a run says
   no cost, as Claude Code does until it ends).
 - `src/features/wired/`: the /wired pane, the one place the app draws

@@ -1969,7 +1969,13 @@ impl RunCtx {
         tracing::info!(task = %key, items = wake.items.len(), "waking for {key}");
         let started = match self
             .api
-            .start_run(&self.agent.token, &self.agent.client, self.host.as_deref(), self.on())
+            .start_run(
+                &self.agent.token,
+                &self.agent.client,
+                self.host.as_deref(),
+                self.on(),
+                self.agent.reports_steps(),
+            )
             .await
         {
             Ok(s) => s,
@@ -2379,7 +2385,13 @@ impl RunCtx {
         tracing::info!(messages = n, "waking for {n} message(s)");
         let started = match self
             .api
-            .start_run(&self.agent.token, &self.agent.client, self.host.as_deref(), self.on())
+            .start_run(
+                &self.agent.token,
+                &self.agent.client,
+                self.host.as_deref(),
+                self.on(),
+                self.agent.reports_steps(),
+            )
             .await
         {
             Ok(s) => s,

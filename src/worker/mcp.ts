@@ -148,11 +148,12 @@ const messageClaim = (c: TaskClaim, handle: string) => ({ claimed_by: `@${handle
  */
 const HOOK_EVENTS = ["PostToolUse", "UserPromptSubmit"] as const;
 
-/** A run's now (COPL-278), as whoami and get_task show it: its current step and when, stuck, and what it has cost so far. */
-function runNow(run: Pick<Run, "step" | "stuck" | "liveUsage">) {
+/** A run's now (COPL-278), as whoami and get_task show it: its current step and when, whether its launcher reports steps (COPL-312), stuck, and what it has cost so far. */
+function runNow(run: Pick<Run, "step" | "stepsReported" | "stuck" | "liveUsage">) {
   return {
     step: run.step ? stepLine(run.step) : null,
     ...(run.step ? { step_at: run.step.at } : {}),
+    ...(run.stepsReported ? {} : { steps_reported: false }),
     ...(run.stuck ? { stuck: true } : {}),
     ...(run.liveUsage ? { cost_so_far: { cost_usd: run.liveUsage.costUsd, turns: run.liveUsage.turns } } : {}),
   };
@@ -1108,7 +1109,7 @@ const TOOLS: Tool[] = [
     name: "get_task",
     title: "Get a task",
     description:
-      `One task in full: everything list_tasks returns (code and overlap included), plus run_now when a run of yours (or, for a person, of one of their agents) holds it: { run, step (its current step in a line, \"edit src/x.ts\"), step_at, stuck (true when on the same step ${STEP_STUCK_MS / 60_000} minutes, or a launched run with no step ${NO_STEP_STUCK_MS / 60_000} minutes after it started), cost_so_far { cost_usd, turns } when its launcher said, steps (its last ${STEPS_KEPT}, newest first, each \"<time> <step>\") }; then the brief (markdown),` +
+      `One task in full: everything list_tasks returns (code and overlap included), plus run_now when a run of yours (or, for a person, of one of their agents) holds it: { run, step (its current step in a line, \"edit src/x.ts\"), step_at, steps_reported false when its launcher can't report steps, stuck (true when on the same step ${STEP_STUCK_MS / 60_000} minutes, or a launched run that reports steps with none ${NO_STEP_STUCK_MS / 60_000} minutes after it started), cost_so_far { cost_usd, turns } when its launcher said, steps (its last ${STEPS_KEPT}, newest first, each \"<time> <step>\") }; then the brief (markdown),` +
       " created and updated times, its children (when it has any), and the comment thread (oldest first: by, at, text, edited when it was, kind \"handoff\" for a run's handoff and \"drift\" for Copland's drift notice (by Copland), and images [{ name, url }] when the comment has any; the url opens for a board member signed in to Copland). Use a key like CPL-12.",
     inputSchema: { type: "object", properties: { task: TASK }, required: ["task"], additionalProperties: false },
     annotations: { readOnlyHint: true },
