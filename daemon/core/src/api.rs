@@ -85,6 +85,9 @@ pub struct InboxItem {
     /// For a message (kind "message"); missing from a server older than COPL-106.
     #[serde(default)]
     pub message: Option<InboxMessage>,
+    /// For a mention or a new comment: the comment's text as it is now (COPL-306 quotes it).
+    #[serde(default)]
+    pub comment: Option<String>,
     pub created_at: String,
     pub read_at: Option<String>,
 }
@@ -126,6 +129,9 @@ pub struct Task {
     pub key: String,
     pub board_id: String,
     pub title: String,
+    /// Markdown: what the work is (COPL-306 quotes it in the prompt).
+    #[serde(default)]
+    pub brief: String,
     pub updated_at: String,
     pub completed_at: Option<String>,
     /// epic, story, task or milestone (always set since COPL-85; None from an older server).
@@ -154,6 +160,21 @@ pub struct Task {
     /// A parent's: how many children it has. Sent only for a task with children.
     #[serde(default)]
     pub progress: Option<ParentProgress>,
+    /// What a claim returned with it (COPL-305): the rules for the kind of work it is, on a board
+    /// with code. Only a claim's response has it; None from an older server.
+    #[serde(default)]
+    pub work: Option<Work>,
+}
+
+/// The rules a claim hands back (COPL-305, `src/worker/work.ts`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Work {
+    /// worker, lane, lane_task or lead: the kind of work, told apart as `agent::role_of` does.
+    pub role: String,
+    /// pr or fast_forward.
+    pub integrate: String,
+    /// Markdown, addressed to the run.
+    pub rules: String,
 }
 
 impl Task {
@@ -1292,6 +1313,27 @@ mod tests {
         let runs = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../src/domain/runs.ts")).unwrap();
         assert!(runs.contains(&format!("RUN_START_REFUSALS = [\"{ACCOUNT_FULL}\", \"{HOST_OFF}\"]")));
         assert!(runs.contains("export const ACCOUNT_CAP_MAX = 100;"));
+    }
+
+    /// COPL-305: a claim returns the task with the rules for its kind of work; a task read, or an
+    /// older server's claim, has none.
+    #[test]
+    fn a_claim_carries_the_rules_for_its_work() {
+        let claimed: Task = serde_json::from_value(json!({
+            "id": "t", "key": "COPL-1", "boardId": "b", "title": "x", "updatedAt": "2026-12-15T00:00:00Z", "completedAt": null,
+            "work": { "role": "worker", "integrate": "pr", "rules": "**Rules for COPL-1:** ..." }
+        }))
+        .unwrap();
+        let work = claimed.work.unwrap();
+        assert_eq!((work.role.as_str(), work.integrate.as_str()), ("worker", "pr"));
+        assert!(work.rules.starts_with("**Rules for COPL-1:**"));
+        let read: Task = serde_json::from_value(json!({
+            "id": "t", "key": "COPL-1", "boardId": "b", "title": "x", "updatedAt": "2026-12-15T00:00:00Z", "completedAt": null
+        }))
+        .unwrap();
+        assert!(read.work.is_none());
+        let route = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../src/worker/work.ts")).unwrap();
+        assert!(route.contains("export interface Work {\n  role: WorkRole;\n  integrate: Integrate;\n  /** Markdown, addressed to the run: how to do and finish this work. */\n  rules: string;"));
     }
 
     #[test]

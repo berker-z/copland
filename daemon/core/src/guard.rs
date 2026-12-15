@@ -125,6 +125,18 @@ pub struct Wake {
     /// Copland offers it as ready work (`GET /api/tasks/ready`), as it was then (its `updatedAt`):
     /// whether it may start is Copland's word, and the guard reads the task's state from here.
     pub ready: Option<String>,
+    /// What was said to it on the task, oldest first, for the prompt to quote (COPL-306).
+    pub said: Vec<Said>,
+}
+
+/// An inbox item that woke a run on its task (COPL-306): who, what kind (mentioned, commented,
+/// assigned, unblocked), and the comment's text for a mention or a comment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Said {
+    pub by: String,
+    pub kind: String,
+    pub text: Option<String>,
+    pub at: String,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -182,6 +194,7 @@ pub fn add_ready(plan: &mut Plan, ready: &[ReadyTask]) {
             commented: false,
             resume: r.resume,
             ready: Some(r.updated_at.clone()),
+            said: Vec::new(),
         });
     }
     plan.wakes
@@ -219,8 +232,15 @@ pub fn plan(me: &Identity, items: &[InboxItem]) -> Plan {
             commented: false,
             resume: false,
             ready: None,
+            said: Vec::new(),
         });
         wake.items.push(item.id.clone());
+        wake.said.push(Said {
+            by: item.actor.handle.clone(),
+            kind: item.kind.clone(),
+            text: item.comment.clone(),
+            at: item.created_at.clone(),
+        });
         if item.created_at < wake.oldest {
             wake.oldest = item.created_at.clone();
         }
@@ -230,6 +250,9 @@ pub fn plan(me: &Identity, items: &[InboxItem]) -> Plan {
     }
     oldest_first(&mut plan.messages);
     plan.wakes = by_task.into_values().collect();
+    for w in &mut plan.wakes {
+        w.said.sort_by(|a, b| a.at.cmp(&b.at));
+    }
     plan.wakes
         .sort_by(|a, b| a.oldest.cmp(&b.oldest).then_with(|| a.task_id.cmp(&b.task_id)));
     plan
@@ -457,9 +480,27 @@ mod tests {
             },
             via: None,
             message: None,
+            comment: None,
             created_at: at.into(),
             read_at: None,
         }
+    }
+
+    /// COPL-306: a wake keeps what was said on its task, oldest first, for the prompt to quote.
+    #[test]
+    fn a_wake_keeps_what_was_said_oldest_first() {
+        let later = InboxItem {
+            comment: Some("second".into()),
+            ..kind_item("i2", "commented", Some("a"), "sam", "2026-01-02T00:00:00.000Z")
+        };
+        let first = InboxItem {
+            comment: Some("@me/dev first".into()),
+            ..kind_item("i1", "mentioned", Some("a"), "ann", "2026-01-01T00:00:00.000Z")
+        };
+        let w = plan(&me(), &[later, first]).wakes[0].clone();
+        let said: Vec<(&str, &str, Option<&str>)> =
+            w.said.iter().map(|s| (s.by.as_str(), s.kind.as_str(), s.text.as_deref())).collect();
+        assert_eq!(said, vec![("ann", "mentioned", Some("@me/dev first")), ("sam", "commented", Some("second"))]);
     }
 
     fn one(kind: &str) -> Wake {
@@ -759,6 +800,7 @@ mod tests {
             commented: false,
             resume: false,
             ready: None,
+            said: Vec::new(),
         });
         add_ready(
             &mut p,

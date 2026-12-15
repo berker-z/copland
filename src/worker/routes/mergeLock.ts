@@ -34,7 +34,9 @@
 import {
   MERGE_LOCK_MAX_MS,
   MERGE_TURN_MS,
+  heldNext,
   mergeLine,
+  queuedNext,
   turnDue,
   type MergeCheck,
   type MergeCheckItem,
@@ -235,6 +237,9 @@ async function repoOf(db: D1Database, boardId: string, body: Record<string, unkn
   return repo;
 }
 
+/** Whether the caller is a supervised run (something launched it) or a chat session. */
+const runKind = (viewer: Viewer): "supervised" | "interactive" => (viewer.access?.runId ? "supervised" : "interactive");
+
 /** The caller's run holding a live claim on the task; refused when there is none. */
 async function claimingRun(db: D1Database, viewer: Viewer, taskId: string, key: string): Promise<string> {
   const claim = await db
@@ -306,7 +311,9 @@ export async function postMergeLock(request: Request, env: Env, viewer: Viewer, 
   if (held !== (line.holder?.taskId === task.id) || !mine) changed.push({ taskId: task.id, boardId: board.id } as Turn);
   await announce(db, changes, changed);
   const position = held ? 0 : after.line.queue.findIndex((t) => t.taskId === task.id) + 1;
-  return json({ repo, held, position, lock: lockOf(repo, after.line, await seenBoards(db, viewer, after.line)) } satisfies MergeTake);
+  /* What to do now (COPL-307), so the procedure comes with the answer rather than from the guide. */
+  const next = held ? heldNext(task.key) : `Queued at position ${position} for ${repo}'s merge lock. ${queuedNext(runKind(viewer), task.key)}`;
+  return json({ repo, held, position, lock: lockOf(repo, after.line, await seenBoards(db, viewer, after.line)), next } satisfies MergeTake);
 }
 
 /** DELETE /api/tasks/:id/merge-lock: the task gives up its place, held or queued. */
@@ -414,7 +421,7 @@ export async function getMergeCheck(
       : !hold
         ? { name: "lock", ok: false, says: `${task.key} has no place on ${repo}'s merge lock: take it (merge_lock), a lane by its story` }
         : hold.held_since === null
-          ? { name: "lock", ok: false, says: `${task.key} is queued for ${repo}'s merge lock, not holding it: wait for its turn` }
+          ? { name: "lock", ok: false, says: `${task.key} is queued for ${repo}'s merge lock, not holding it. ${queuedNext(runKind(viewer), task.key)}` }
           : hold.run_id !== run
             ? { name: "lock", ok: false, says: `${repo}'s merge lock for ${task.key} is another run's: take it again with this one` }
             : { name: "lock", ok: false, says: `this run's hold on ${repo}'s merge lock has expired (held past 30 minutes, or its run's lease lapsed): take it again` },
@@ -455,6 +462,10 @@ export async function getMergeCheck(
     );
   }
   const ok = checks.every((c) => c.ok !== false);
+  /* What to do now (COPL-307): land, or what each failed check asks. */
+  const next = ok
+    ? `Land it now, right after this check, then release the lock (merge_lock { task: ${task.key}, action: release }).`
+    : `Don't merge. ${checks.filter((c) => c.ok === false).map((c) => c.says).join(" ")}`;
   return json({
     ok,
     repo,
@@ -462,6 +473,7 @@ export async function getMergeCheck(
     checks,
     ...(holds && hold?.held_since ? { hold: { since: hold.held_since, until: new Date(Date.parse(hold.held_since) + MERGE_LOCK_MAX_MS).toISOString() } } : {}),
     advisory: MERGE_CHECK_ADVISORY,
+    next,
   } satisfies MergeCheck);
 }
 

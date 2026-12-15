@@ -1981,9 +1981,12 @@ impl RunCtx {
         let short = started.run.short.clone();
         self.update(|s| s.run_started(&short, &key));
 
+        /* What the claim gave back, quoted in the prompt (COPL-306): the task, what woke the run, its rules. */
+        let mut claimed = None;
         let brief = match self.api.claim(&started.secret, &wake.task_id).await {
             Ok(task) => {
                 tracing::info!(run = %short, task = %task.key, "claimed");
+                claimed = Some(runner::Claimed::of(&task, &wake.said));
                 Brief::Work
             }
             Err(e @ ApiError::Status { .. }) if e.is_refusal() => match refused(e.code(), &wake) {
@@ -2083,6 +2086,7 @@ impl RunCtx {
                 task_key: &key,
                 brief,
                 messages: &[],
+                claimed: claimed.as_ref(),
                 state_dir: &self.paths.state_dir,
                 runtime_dir: &self.paths.runtime_dir,
                 workspace: workspace.as_ref(),
@@ -2369,6 +2373,7 @@ impl RunCtx {
             commented: true,
             resume: false,
             ready: None,
+            said: Vec::new(),
         };
         let n = batch.len();
         tracing::info!(messages = n, "waking for {n} message(s)");
@@ -2426,6 +2431,7 @@ impl RunCtx {
                 task_key: MESSAGES,
                 brief: Brief::Message,
                 messages: &claimed,
+                claimed: None,
                 state_dir: &self.paths.state_dir,
                 runtime_dir: &self.paths.runtime_dir,
                 workspace: None,
@@ -4400,6 +4406,39 @@ mod tests {
         assert_eq!(role_of(true, true, Some("story"), false), Role::Lane);
         assert_eq!(role_of(true, true, Some("story"), true), Role::Lane);
         assert_eq!(role_of(true, true, Some("milestone"), false), Role::Skip);
+    }
+
+    /// COPL-305: a claim's rules (`src/worker/work.ts`) are for the kind of work the daemon runs it
+    /// as, so the Worker's `workRole` and `role_of` (with `lane_of` for a task of the agent's own
+    /// story) agree on every case of the table both are tested against, `WORK_ROLES`.
+    #[test]
+    fn role_of_agrees_with_the_worker() {
+        let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../src/worker/work.ts")).unwrap();
+        let table = src.split("export const WORK_ROLES").nth(1).unwrap();
+        let table = &table[table.find("= [").unwrap() + 3..table.find("\n];").unwrap()];
+        let mut seen = 0;
+        for line in table.lines().map(str::trim).filter(|l| l.starts_with('[')) {
+            let cells: Vec<&str> = line
+                .trim_start_matches('[')
+                .trim_end_matches("],")
+                .split(", ")
+                .map(|c| c.trim_matches('"'))
+                .collect();
+            let [level, children, repo, in_my_story, want] = cells[..] else {
+                panic!("a WORK_ROLES line of another shape: {line}");
+            };
+            let role = role_of(true, repo != "null", Some(level), children == "true");
+            let got = match role {
+                Role::Worker if in_my_story == "true" => "lane_task",
+                Role::Worker => "worker",
+                Role::Lane => "lane",
+                Role::Lead => "lead",
+                Role::Skip | Role::Workdir => "null",
+            };
+            assert_eq!(got, want, "{line}");
+            seen += 1;
+        }
+        assert!(seen >= 10, "WORK_ROLES has {seen} cases");
     }
 
     #[test]

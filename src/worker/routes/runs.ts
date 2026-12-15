@@ -9,7 +9,7 @@
      POST   /api/runs/:id/finish    { status: completed | failed | cancelled, interrupted?, reason?, usage? }
      POST   /api/runs/:id/steps     { steps?, usage? }: what it is doing, live (COPL-278)
      GET    /api/tasks/:id/run      the run holding the task, with its steps, for its owner
-     POST   /api/tasks/:id/claim    this run takes the task
+     POST   /api/tasks/:id/claim    this run takes the task; the task, with work { role, integrate, rules } on a board with code (work.ts)
      DELETE /api/tasks/:id/claim    this run lets it go
      POST   /api/messages/:id/claim     this run takes the message (COPL-124)
      DELETE /api/messages/:id/claim     this run lets it go
@@ -136,6 +136,7 @@ import {
 import { bottomRank, eventStatement, findTask, listStages } from "../repo/tasks";
 import { enterRun, mint, RUN_PREFIX } from "../tokens";
 import { followStatements, requireAssignable, taskFor, taskIdOf, written } from "./tasks";
+import { workFor } from "../work";
 
 const NO_TOKEN =
   "Claiming is for a connection with a token (an assistant, or whatever launches one); in the app, assign yourself and move the task instead.";
@@ -716,7 +717,10 @@ export async function postClaim(env: Env, viewer: Viewer, id: string, changes: C
     const change = await taskChange(db, board.id, version, [task.id, task.parentId, ...follow.moved.map((m) => m.id)]);
     changes.board(await boardAudience(db, board.id), change);
   }
-  return json(written(await findTask(db, task.id), follow.moved));
+  /* The rules for the kind of work it is (COPL-305, work.ts): the claim is where a run starts. */
+  const work = await workFor(db, task, board.key, me, kind);
+  const body = written(await findTask(db, task.id), follow.moved);
+  return json(body && work ? { ...body, work } : body);
 }
 
 /**

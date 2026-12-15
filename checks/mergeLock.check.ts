@@ -120,6 +120,11 @@ t("taking it is announced on the task", heard.includes("s1"));
 const second = await take("rb", "s2");
 t("the next is queued first in line", took(second) === "queued 1");
 t("and told who holds it", typeof second !== "string" && second.lock.holder?.key === "BB-1" && second.lock.holder.handle === "sam/dev");
+/* COPL-307: the answer says what to do now, so the procedure needn't come from the guide. */
+t("the holder is told to finish under the lock: fetch, check, land, release", typeof first !== "string" && ["git fetch", "action: check", "action: release"].every((w) => first.next.includes(w)));
+t("a supervised run that is queued is told to hand off and finish", typeof second !== "string" && /Queued at position 1/.test(second.next) && second.next.includes("Write a handoff on BB-2") && second.next.includes("finish_run { status: completed, handoff: true }"));
+const chatTake = await call<MergeTake>((ch) => postMergeLock(body({}), env, { ...as("rb"), access: { tokenId: "tk", kind: "personal", scope: "write", via: "Claude Code", interactiveRunId: "rb" } }, "s2", ch));
+t("a chat session that is queued is told to tell the person and take it again later", typeof chatTake !== "string" && chatTake.next.includes("tell the person") && !chatTake.next.includes("finish_run"));
 t("taking again while queued keeps the place", took(await take("rb", "s2")) === "queued 1");
 t("taking again while holding still holds", took(await take("ra", "s1")) === "held");
 t("a third waits behind the second", took(await take("rc", "s3")) === "queued 2");
