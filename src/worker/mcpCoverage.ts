@@ -136,6 +136,7 @@ export const ROUTE_COVERAGE: Record<string, Coverage> = {
     tools: ["get_task", "create_task", "update_task", "move_task", "claim_task", "release_task", "comment_on_task", "delete_task", "drift", "overlap", "revalidate", "merge_lock"],
   },
   "POST /api/boards/:id/tasks": { tools: ["create_task"] },
+  "POST /api/boards/:id/plans": { skip: "not yet: publishing a whole plan in one write (COPL-304 adds publish_plan)" },
   /* create_task sets dependencies with a second write: creation takes none. */
   "PATCH /api/tasks/:id": { tools: ["create_task", "update_task", "move_task"] },
   "DELETE /api/tasks/:id": { tools: ["delete_task"] },

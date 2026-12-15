@@ -70,20 +70,20 @@ import { bottomRank, eventStatement, findTask, listStages, progressFor } from ".
 
 /* ------------------------------------------------------------ parsing ---- */
 
-function parseTitle(raw: unknown): string {
+export function parseTitle(raw: unknown): string {
   if (typeof raw !== "string" || !raw.trim()) throw badRequest("`title` must be a non-empty string");
   const title = raw.trim().replace(/\s+/g, " ");
   if (title.length > TITLE_MAX) throw badRequest(`\`title\` is longer than ${TITLE_MAX} characters`);
   return title;
 }
 
-function parseBrief(raw: unknown): string {
+export function parseBrief(raw: unknown): string {
   if (typeof raw !== "string") throw badRequest("`brief` must be a string");
   if (raw.length > BRIEF_MAX) throw badRequest(`\`brief\` is longer than ${BRIEF_MAX} characters`);
   return raw;
 }
 
-function parsePriority(raw: unknown): Priority {
+export function parsePriority(raw: unknown): Priority {
   if (typeof raw !== "string" || !(PRIORITIES as readonly string[]).includes(raw)) {
     throw badRequest("`priority` must be low, normal, high or urgent");
   }
@@ -141,7 +141,7 @@ export async function requireAssignable(
   if (refused.length) throw forbidden("Only an agent's owner can give it work");
 }
 
-async function requireLabels(db: D1Database, boardId: string, labelIds: string[]): Promise<void> {
+export async function requireLabels(db: D1Database, boardId: string, labelIds: string[]): Promise<void> {
   if (labelIds.length === 0) return;
   const { results } = await db
     .prepare(`SELECT id FROM labels WHERE board_id = ?1`)
@@ -201,7 +201,7 @@ async function checkDependencies(db: D1Database, board: BoardAccess, taskId: str
 
 /* ---------------------------------------------- parents follow children -- */
 
-interface FollowRow {
+export interface FollowRow {
   id: string;
   parent_id: string | null;
   stage_id: string;
@@ -215,7 +215,8 @@ interface FollowRow {
  * tasks.ts followUp), to go in the same batch as the change itself, so the
  * browser and the MCP get it the same way. `change` says what the board looks
  * like once the triggering write lands: the task's new stage or parent, a
- * task about to be created, or one about to be deleted. `parents` are the
+ * task about to be created (with the rest of its plan in `added`, routes/
+ * plans.ts), or one about to be deleted. `parents` are the
  * parents to look at again (old and new on a reparent).
  *
  * Each move is logged as a task.updated event on the parent, by whoever made
@@ -228,7 +229,7 @@ export async function followStatements(
   board: BoardAccess,
   stages: Stage[],
   child: { id: string; number: number },
-  change: { stageId?: string; parentId?: string | null; rank?: number; created?: boolean; deleted?: boolean },
+  change: { stageId?: string; parentId?: string | null; rank?: number; created?: boolean; deleted?: boolean; added?: FollowRow[] },
   parents: Array<string | null>,
 ): Promise<{ statements: D1PreparedStatement[]; moved: AlsoMoved[]; closed: string[] }> {
   const starts = [...new Set(parents.filter((p): p is string => !!p))].map((parentId) => ({ parentId, childId: child.id }));
@@ -244,6 +245,8 @@ export async function followStatements(
   if (change.created) {
     rows.push({ id: child.id, parent_id: change.parentId ?? null, stage_id: change.stageId ?? "", rank: change.rank ?? 0, number: child.number, completed_at: null });
   }
+  /* A plan (routes/plans.ts) adds many at once, child among them. */
+  if (change.added) rows.push(...change.added.map((r) => ({ ...r })));
   const self = rows.find((r) => r.id === child.id);
   if (self && change.stageId !== undefined) self.stage_id = change.stageId;
   if (self && change.parentId !== undefined) self.parent_id = change.parentId;
