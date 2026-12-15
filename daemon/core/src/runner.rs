@@ -1520,6 +1520,36 @@ mod tests {
         assert!(!p.contains("# Copland's rules"));
     }
 
+    /// COPL-317: a run without a worktree runs `command`, where Claude Code may use only
+    /// `runtime::COPLAND_TOOLS`, so every Copland tool its prompt names is one of them. The tools
+    /// are the MCP server's own (`src/worker/mcp.ts`), so a new one a prompt starts to name is
+    /// caught too.
+    #[test]
+    fn every_tool_a_command_runs_prompt_names_is_allowed() {
+        let mcp = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../src/worker/mcp.ts")).unwrap();
+        let tools: Vec<&str> = mcp
+            .lines()
+            .filter_map(|l| l.strip_prefix("    name: \"")?.strip_suffix("\","))
+            .collect();
+        assert!(tools.contains(&"send_message") && tools.len() > 30, "{tools:?}");
+        let mut prompts = vec![prompt("me/dev", MESSAGES, Brief::Message, None, &[message("i1", "me", true, "hi")], None)];
+        for brief in [Brief::Work, Brief::Mentioned, Brief::Commented, Brief::Closed, Brief::Waiting] {
+            prompts.push(prompt("me/dev", "COPL-9", brief, None, &[], None));
+            prompts.push(prompt("me/dev", "COPL-9", brief, None, &[], Some(&claimed("worker", None))));
+            prompts.push(prompt("me/dev", "COPL-9", brief, None, &[], Some(&claimed("worker", Some("rules")))));
+        }
+        let mut named = 0;
+        for p in &prompts {
+            for word in p.split(|c: char| !(c.is_ascii_lowercase() || c == '_')) {
+                if tools.contains(&word) {
+                    named += 1;
+                    assert!(crate::runtime::COPLAND_TOOLS.contains(&word), "{word} isn't allowed in a command run: {p}");
+                }
+            }
+        }
+        assert!(named > 0);
+    }
+
     fn message(item: &str, from: &str, trusted: bool, text: &str) -> Message {
         Message {
             item: item.into(),

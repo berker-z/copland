@@ -25,8 +25,10 @@ pub enum Runtime {
 }
 
 /// The tools a `command` run may use: Copland's MCP and nothing else. Kept narrow on purpose,
-/// since that run has no sandbox around it.
-const COPLAND_TOOLS: [&str; 14] = [
+/// since that run has no sandbox around it, but holding every tool the prompts of such a run
+/// name (`runner::prompt`, a test holds them to it): a message run answers with `send_message`
+/// (COPL-317). `copland-daemon --check` warns about a config whose `command` leaves one out.
+pub const COPLAND_TOOLS: [&str; 17] = [
     "guide",
     "whoami",
     "get_task",
@@ -41,7 +43,34 @@ const COPLAND_TOOLS: [&str; 14] = [
     "move_task",
     "update_task",
     "create_task",
+    "claim_message",
+    "release_message",
+    "send_message",
 ];
+
+/// The tools in [`COPLAND_TOOLS`] a Claude Code argv's `--allowedTools` leaves out (COPL-317), as
+/// `mcp__copland__<tool>`. Empty when it allows them all, Copland's whole server
+/// (`mcp__copland`, `mcp__copland__*`) included, or has no `--allowedTools` to leave them out of.
+pub fn missing_tools(argv: &[String]) -> Vec<String> {
+    let Some(at) = argv.iter().position(|a| a == "--allowedTools" || a == "--allowed-tools") else {
+        return Vec::new();
+    };
+    /* Variadic: every argument up to the next flag, each a list split on commas or spaces. */
+    let allowed: Vec<&str> = argv[at + 1..]
+        .iter()
+        .take_while(|a| !a.starts_with('-'))
+        .flat_map(|a| a.split([',', ' ']))
+        .filter(|t| !t.is_empty())
+        .collect();
+    if allowed.iter().any(|t| *t == "mcp__copland" || *t == "mcp__copland__*") {
+        return Vec::new();
+    }
+    COPLAND_TOOLS
+        .iter()
+        .map(|t| format!("mcp__copland__{t}"))
+        .filter(|t| !allowed.contains(&t.as_str()))
+        .collect()
+}
 
 /// The heartbeat hook (COPL-139), so a run stays alive between Copland calls and, given the hook's
 /// event, hears comments on its task at its next step. Every Claude Code template carries it.
@@ -341,6 +370,33 @@ mod tests {
         );
         let at = claude.iter().position(|a| a == "--allowedTools").unwrap();
         assert!(claude[at + 1..].iter().all(|a| a.starts_with("mcp__copland__")));
+        assert_eq!(missing_tools(&claude), Vec::<String>::new());
+    }
+
+    /// COPL-317: what a `command` from an older setup leaves out of `--allowedTools`, however it
+    /// lists them.
+    #[test]
+    fn finds_the_copland_tools_a_command_leaves_out() {
+        let argv = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let mut old = argv(&["claude", "-p", "{prompt}", "--allowedTools"]);
+        old.extend(COPLAND_TOOLS[..14].iter().map(|t| format!("mcp__copland__{t}")));
+        assert_eq!(
+            missing_tools(&old),
+            ["mcp__copland__claim_message", "mcp__copland__release_message", "mcp__copland__send_message"]
+        );
+        /* A flag after the list ends it. */
+        old.push("--verbose".into());
+        old.push("mcp__copland__send_message".into());
+        assert_eq!(missing_tools(&old).len(), 3);
+        /* One argument, comma or space separated. */
+        let all: Vec<String> = COPLAND_TOOLS.iter().map(|t| format!("mcp__copland__{t}")).collect();
+        assert!(missing_tools(&argv(&["claude", "--allowed-tools", &all.join(",")])).is_empty());
+        assert!(missing_tools(&argv(&["claude", "--allowedTools", &all.join(" ")])).is_empty());
+        /* The whole server, or no --allowedTools at all. */
+        assert!(missing_tools(&argv(&["claude", "--allowedTools", "mcp__copland"])).is_empty());
+        assert!(missing_tools(&argv(&["claude", "--allowedTools", "mcp__copland__*"])).is_empty());
+        assert!(missing_tools(&argv(&["claude", "-p", "x"])).is_empty());
+        assert_eq!(missing_tools(&argv(&["claude", "--allowedTools"])).len(), COPLAND_TOOLS.len());
     }
 
     /// The daemon reads each template's runtime off it, for its sandbox (COPL-141): Codex's `sh`
