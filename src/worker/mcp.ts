@@ -642,10 +642,11 @@ function summarize(detail: BoardDetail, task: Task, origin: string) {
     ...(stage ? { category: stage.category } : {}),
     status: statusOf(detail, task),
     priority: task.priority,
-    start: task.startDate,
-    due: task.dueDate,
+    /* Unset fields are left out, not sent as null or [] (COPL-313): every task in a list would repeat them. */
+    ...(task.startDate ? { start: task.startDate } : {}),
+    ...(task.dueDate ? { due: task.dueDate } : {}),
     ...(overdue(detail, task, today()) ? { overdue: true } : {}),
-    assignees: task.assigneeIds.map(person),
+    ...(task.assigneeIds.length ? { assignees: task.assigneeIds.map(person) } : {}),
     ...(task.labelIds.length
       ? { labels: task.labelIds.map((id) => detail.labels.find((l) => l.id === id)?.name ?? id) }
       : {}),
@@ -672,7 +673,7 @@ function summarize(detail: BoardDetail, task: Task, origin: string) {
 /** One branch or PR on a task, compactly: { pr: 12, ... } or { branch: "copl-12-x", ... }. */
 function codeSummary(link: CodeLink) {
   return {
-    ...(link.kind === "pull" ? { pr: Number(link.name), title: link.title } : { branch: link.name }),
+    ...(link.kind === "pull" ? { pr: Number(link.name), ...(link.title ? { title: link.title } : {}) } : { branch: link.name }),
     repo: link.repo,
     state: link.state,
     ...(link.ci ? { ci: link.ci } : {}),
@@ -1009,7 +1010,7 @@ const TOOLS: Tool[] = [
     name: "list_tasks",
     title: "List tasks",
     description:
-      "Find tasks. Defaults to open tasks on every board you are on, soonest due first (undated last), 50 at most. Returns { total, tasks: [summary] } where a summary has key, title, board, stage, category (the stage's: backlog|todo|active|blocked|done|cancelled), status (open|done|cancelled), priority, start, due, overdue, assignees, labels, level (always), planning fields (parent, depends_on, children: a count) when set, progress { done, total, spent? } on a task with children (its leaf tasks at any depth, not the stories or milestones between them: total leaves out cancelled ones, done counts those in a done stage, so all cancelled is 0/0; spent is what the runs on it and on everything under it cost), spent { runs, resumed?, from_handoff?, cost_usd, tokens { input, output, cache_read, cache_write }, turns, minutes } when runs on the task itself reported what they cost (each run counts toward the first task it claimed), claimed_by, run and run_kind (supervised or interactive) when a run is on it right now (claim_task), code (branches and PRs naming it, on a board with a GitHub repo connected: pr and title or branch, repo, state open|draft|merged|closed, ci success|failure|pending when reported, drift clean|behind|recheck|revalidated on an open PR (see the drift tool), url) when there is any, overlap [{ key, files }] on an open task when other open tasks on its board have changed some of the same files (files: how many; the overlap tool says which), review_first when a person merges its PR rather than the agent (on a story also when one of its open tasks has it, named in review_held_by: the story's one PR waits for a person then), comment count and url (the task's own link: its board with the task open). Filters combine. parent lists a task's direct children; under lists everything below it at any depth (its children, their children and so on, not the task itself), which is how to see what is left of an epic. Both refuse a key that is on none of your boards. status still applies, so pass status: \"all\" to include closed work under a task.",
+      "Find tasks. Defaults to open tasks on every board you are on, soonest due first (undated last), 50 at most. Returns { total, tasks: [summary] } where a summary has key, title, board, stage, category (the stage's: backlog|todo|active|blocked|done|cancelled), status (open|done|cancelled), priority, level (always), then start, due, overdue, assignees and labels only when set (an unset one is absent, not null or []), planning fields (parent, depends_on, children: a count) when set, progress { done, total, spent? } on a task with children (its leaf tasks at any depth, not the stories or milestones between them: total leaves out cancelled ones, done counts those in a done stage, so all cancelled is 0/0; spent is what the runs on it and on everything under it cost), spent { runs, resumed?, from_handoff?, cost_usd, tokens { input, output, cache_read, cache_write }, turns, minutes } when runs on the task itself reported what they cost (each run counts toward the first task it claimed), claimed_by, run and run_kind (supervised or interactive) when a run is on it right now (claim_task), code (branches and PRs naming it, on a board with a GitHub repo connected: pr and title or branch, repo, state open|draft|merged|closed, ci success|failure|pending when reported, drift clean|behind|recheck|revalidated on an open PR (see the drift tool), url) when there is any, overlap [{ key, files }] on an open task when other open tasks on its board have changed some of the same files (files: how many; the overlap tool says which), review_first when a person merges its PR rather than the agent (on a story also when one of its open tasks has it, named in review_held_by: the story's one PR waits for a person then), comment count and url (the task's own link: its board with the task open). Filters combine. parent lists a task's direct children; under lists everything below it at any depth (its children, their children and so on, not the task itself), which is how to see what is left of an epic. Both refuse a key that is on none of your boards. status still applies, so pass status: \"all\" to include closed work under a task.",
     inputSchema: {
       type: "object",
       properties: {
