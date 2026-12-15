@@ -11,11 +11,16 @@
 
 import { d1, sqlite } from "./worker.ts";
 import type { ApiAccess, Viewer } from "../src/domain/types.ts";
+import type { ApiCall } from "../src/worker/mcp.ts";
 
 const { postClaim } = await import("../src/worker/routes/runs.ts");
 const { Changes } = await import("../src/worker/live.ts");
 const { asAccess } = await import("../src/worker/tokens.ts");
 const { workRole, WORK_ROLES } = await import("../src/worker/work.ts");
+const { getTask } = await import("../src/worker/routes/tasks.ts");
+const { getBoard, getBoards } = await import("../src/worker/routes/boards.ts");
+const { CallError, handleMcp } = await import("../src/worker/mcp.ts");
+const { requireWriteScope } = await import("../src/worker/tokens.ts");
 type Work = import("../src/worker/work.ts").Work;
 
 const cases: Array<[string, boolean]> = [];
@@ -111,6 +116,41 @@ db.exec(`UPDATE tasks SET stage_id = 'todo' WHERE id = 'loose'; DELETE FROM task
 const chat = await work("loose", null);
 t("a chat session gets the same rules", chat?.role === "worker" && !!chat.rules.includes("Fixes BB-1"));
 t("told to tell the person when queued, not to hand off, with no word of its turn", !!chat?.rules.includes("tell the person") && !chat.rules.includes("finish_run") && !chat.rules.includes("Your run ends"));
+
+/* The MCP, the way a client calls it: initialize, tools/list, then claim_task, with a write token and a read-only one. */
+const api = (viewer: Viewer): ApiCall => async <T>(method: string, path: string): Promise<T> => {
+  try {
+    requireWriteScope(viewer, method);
+    let res: Response | null = null;
+    let m: RegExpExecArray | null;
+    if (method === "GET" && path === "/api/boards") res = await getBoards(env, viewer);
+    else if (method === "GET" && (m = /^\/api\/boards\/([^/?]+)$/.exec(path))) res = await getBoard(env, viewer, m[1]);
+    else if (method === "GET" && (m = /^\/api\/tasks\/([^/?]+)$/.exec(path))) res = await getTask(env, viewer, m[1]);
+    else if (method === "POST" && (m = /^\/api\/tasks\/([^/]+)\/claim$/.exec(path))) res = await asAccess(viewer.access!, () => postClaim(env, viewer, m![1], new Changes()));
+    if (!res) throw new Error(`no route ${method} ${path}`);
+    return (await res.json()) as T;
+  } catch (error) {
+    const err = error as { message: string; status?: number; code?: string };
+    throw new CallError(err.message, err.status ?? 500, err.code ?? null);
+  }
+};
+const rpc = async (viewer: Viewer, method: string, params: unknown = {}) => {
+  const request = new Request("https://x.test/mcp", { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+  return (await (await handleMcp(request, viewer, api(viewer), async () => {}, "https://x.test")).json()) as { result: Record<string, unknown> };
+};
+const chatWrite = as(undefined);
+const chatRead: Viewer = { ...chatWrite, access: { ...chatWrite.access!, scope: "read" } };
+t("initialize answers", !!(await rpc(chatWrite, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "check", version: "0" } })).result.serverInfo);
+const listed = (await rpc(chatWrite, "tools/list")).result.tools as Array<{ name: string; description: string }>;
+t("tools/list describes the rules claim_task returns", !!listed.find((x) => x.name === "claim_task")?.description.includes("work { role, integrate } and rules"));
+db.exec(`DELETE FROM task_claims WHERE task_id IN ('g', 'n');`);
+const called = (await rpc(chatWrite, "tools/call", { name: "claim_task", arguments: { task: "GG-1" } })).result as { content: Array<{ text: string }>; isError?: boolean };
+const out = JSON.parse(called.content[0].text) as { claimed: { key: string }; work?: { role: string; integrate: string }; rules?: string };
+t("claim_task returns the claim with its work and rules", !called.isError && out.claimed.key === "GG-1" && out.work?.role === "worker" && out.work.integrate === "fast_forward" && !!out.rules?.includes("git push origin HEAD:main"));
+const readOnly = (await rpc(chatRead, "tools/call", { name: "claim_task", arguments: { task: "GG-1" } })).result as { isError?: boolean };
+t("a read-only connection is refused", readOnly.isError === true);
+const none = (await rpc(chatWrite, "tools/call", { name: "claim_task", arguments: { task: "NN-1" } })).result as { content: Array<{ text: string }> };
+t("a task on a board without code returns no rules", !("rules" in JSON.parse(none.content[0].text)));
 
 let failed = 0;
 for (const [name, pass] of cases) {
