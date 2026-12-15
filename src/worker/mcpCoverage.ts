@@ -55,6 +55,7 @@ export const ROUTE_COVERAGE: Record<string, Coverage> = {
       "get_board",
       "list_tasks",
       "create_task",
+      "publish_plan",
       "my_work",
       "create_label",
       "update_label",
@@ -73,6 +74,7 @@ export const ROUTE_COVERAGE: Record<string, Coverage> = {
       "list_tasks",
       "get_task",
       "create_task",
+      "publish_plan",
       "update_task",
       "move_task",
       "claim_task",
@@ -133,10 +135,10 @@ export const ROUTE_COVERAGE: Record<string, Coverage> = {
   "GET /api/messages/recipients": { skip: "browser: the nudge pane's list; an agent messages only its owner, and send_message names whom" },
   "PUT /api/hosts/self": { skip: "private: an agent's daemon reports the machine it runs on; an assistant has no host of its own to report, and whoami shows the run's" },
   "GET /api/tasks/:id": {
-    tools: ["get_task", "create_task", "update_task", "move_task", "claim_task", "release_task", "comment_on_task", "delete_task", "drift", "overlap", "revalidate", "merge_lock"],
+    tools: ["get_task", "create_task", "publish_plan", "update_task", "move_task", "claim_task", "release_task", "comment_on_task", "delete_task", "drift", "overlap", "revalidate", "merge_lock"],
   },
   "POST /api/boards/:id/tasks": { tools: ["create_task"] },
-  "POST /api/boards/:id/plans": { skip: "not yet: publishing a whole plan in one write (COPL-304 adds publish_plan)" },
+  "POST /api/boards/:id/plans": { tools: ["publish_plan"] },
   /* create_task sets dependencies with a second write: creation takes none. */
   "PATCH /api/tasks/:id": { tools: ["create_task", "update_task", "move_task"] },
   "DELETE /api/tasks/:id": { tools: ["delete_task"] },

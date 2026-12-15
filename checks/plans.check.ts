@@ -177,6 +177,73 @@ const underStory = await post(dev, { parentId: "old-story", tasks: [task("a"), t
 const sk = "body" in underStory ? underStory.body.keys : {};
 t("tasks under an existing story go to its assignee", underStory.status === 201 && assignees(idOfKey(sk.a)) === "dev" && row(idOfKey(sk.b)).parent_id === "old-story");
 
+/* ---- through /mcp, as a client calls it (COPL-304): a write token, then a read-only one ---- */
+const { CallError, handleMcp } = await import("../src/worker/mcp.ts");
+const { requireWriteScope } = await import("../src/worker/tokens.ts");
+const { getBoards, getBoard } = await import("../src/worker/routes/boards.ts");
+const { getTask } = await import("../src/worker/routes/tasks.ts");
+type ApiCall = import("../src/worker/mcp.ts").ApiCall;
+const api = (viewer: Viewer): ApiCall => async <T>(method: string, path: string, b?: unknown): Promise<T> => {
+  try {
+    requireWriteScope(viewer, method);
+    let res: Response | null = null;
+    let m: RegExpExecArray | null;
+    if (method === "GET" && path === "/api/boards") res = await getBoards(env, viewer);
+    else if (method === "GET" && (m = /^\/api\/boards\/([^/?]+)$/.exec(path))) res = await getBoard(env, viewer, m[1]);
+    else if (method === "GET" && (m = /^\/api\/tasks\/([^/?]+)$/.exec(path))) res = await getTask(env, viewer, m[1]);
+    else if (method === "POST" && (m = /^\/api\/boards\/([^/]+)\/plans$/.exec(path))) {
+      const request = new Request(`https://x.test${path}`, { method, body: JSON.stringify(b) });
+      res = await asAccess(viewer.access!, () => postPlan(request, env, viewer, m![1], new Changes()));
+    }
+    if (!res) throw new Error(`no route ${method} ${path}`);
+    return (await res.json()) as T;
+  } catch (error) {
+    const err = error as { message: string; status?: number; code?: string };
+    throw new CallError(err.message, err.status ?? 500, err.code ?? null);
+  }
+};
+const rpc = async (viewer: Viewer, method: string, params: object = {}) => {
+  const request = new Request("https://x.test/mcp", { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+  return (await (await handleMcp(request, viewer, api(viewer), async () => {}, "https://x.test")).json()) as {
+    result: { tools?: Array<{ name: string }>; content?: Array<{ text: string }>; isError?: boolean; serverInfo?: unknown };
+  };
+};
+const publish = async (viewer: Viewer, args: object) => {
+  const out = await rpc(viewer, "tools/call", { name: "publish_plan", arguments: args });
+  return { error: out.result.isError === true, text: out.result.content?.[0].text ?? "" };
+};
+t("initialize answers", !!(await rpc(dev, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "check", version: "1" } })).result.serverInfo);
+t("tools/list has publish_plan", !!(await rpc(dev, "tools/list")).result.tools?.some((x) => x.name === "publish_plan"));
+const viaTool = {
+  board: "BB",
+  parent: "BB-1",
+  stories: [
+    { id: "api", title: "the api", assignee: "me", labels: ["mcp"], tasks: [{ id: "route", title: "a route" }, { title: "its tests", depends_on: ["route"] }] },
+    { title: "the ui", assignee: "@sam/dev", depends_on: ["api", "BB-4"], tasks: [{ title: "a screen" }] },
+  ],
+};
+const n2 = count();
+const published = await publish(dev, viaTool);
+const out = published.error ? null : (JSON.parse(published.text) as { keys: Record<string, string> });
+t(
+  "publish_plan publishes by keys, names and its own ids, and answers keys by id",
+  !!out && count() === n2 + 5 && Object.keys(out.keys).sort().join() === "api,route,s1.t2,s2,s2.t1",
+);
+if (out) {
+  t("depends_on names plan ids and board keys alike", deps(idOfKey(out.keys["s1.t2"])).join() === idOfKey(out.keys.route) && deps(idOfKey(out.keys.s2)).join() === [idOfKey(out.keys.api), "prior"].sort().join());
+  t("labels and assignees by name", assignees(idOfKey(out.keys["s1.t2"])) === "dev" && (db.prepare(`SELECT count(*) AS n FROM task_labels WHERE task_id = ?`).get(idOfKey(out.keys.api)) as { n: number }).n === 1);
+}
+const retried = await publish(dev, viaTool);
+t("the same call again makes nothing new", !retried.error && count() === n2 + 5 && JSON.parse(retried.text).replayed === true);
+const wrong = await publish(dev, { board: "BB", parent: "BB-1", stories: [{ title: "no one", tasks: [{ title: "x" }] }] });
+t("a route refusal comes back as the tool's error, naming it", wrong.error && /0 assignees/.test(wrong.text) && count() === n2 + 5);
+const typo = await publish(dev, { board: "BB", parent: "BB-1", stories: [{ title: "s", assignee: "me", tasks: [{ title: "x", assignees: ["me"] }] }] });
+t("an unknown field in a task is refused by the tool", typo.error && /"assignees"/.test(typo.text));
+db.exec(`INSERT INTO api_tokens (id, user_id, kind, name, scope, token_hash) VALUES ('tk-ro', 'dev', 'personal', 'ro', 'read', 'h-ro')`);
+const reader: Viewer = { ...dev, access: { tokenId: "tk-ro", kind: "personal", scope: "read", via: "check", runId: null } };
+const ro = await publish(reader, { ...viaTool, idempotency_key: "read-only" });
+t("a read-only token can't publish", ro.error && count() === n2 + 5);
+
 let failures = 0;
 for (const [name, pass] of cases) {
   if (!pass) failures++;
