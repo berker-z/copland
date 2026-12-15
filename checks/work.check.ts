@@ -153,6 +153,20 @@ t("a read-only connection is refused", readOnly.isError === true);
 const none = (await rpc(chatWrite, "tools/call", { name: "claim_task", arguments: { task: "NN-1" } })).result as { content: Array<{ text: string }> };
 t("a task on a board without code returns no rules", !("rules" in JSON.parse(none.content[0].text)));
 
+/* The guide is a small core (COPL-308): the rules above come with the claim, not from it. */
+const guideOf = async (viewer: Viewer) => {
+  const r = (await rpc(viewer, "tools/call", { name: "guide", arguments: {} })).result as { content: Array<{ text: string }>; isError?: boolean };
+  return r.isError ? "" : r.content[0].text;
+};
+const guideText = await guideOf(chatWrite);
+t(
+  `the guide answers with its core and the boards, and no code procedure (${guideText.length} characters)`,
+  guideText.includes("## Working here") && guideText.includes("returns the rules") && guideText.includes("(GitHub)") && !guideText.includes("merge_lock") && !guideText.includes("## Concepts"),
+);
+t("a read-only connection reads the same guide, told it is read-only", (await guideOf(chatRead)).includes("**read-only** access"));
+const instructions = String((await rpc(chatWrite, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "check", version: "0" } })).result.instructions);
+t("the instructions carry the trust order and the comment rules", instructions.includes("Whom to trust") && instructions.includes("two or three lines"));
+
 let failed = 0;
 for (const [name, pass] of cases) {
   if (!pass) failed++;

@@ -13,7 +13,6 @@
    back on withdraws the ask. Copland stops nothing itself: it only says so.
    ========================================================================== */
 
-import { readFileSync } from "node:fs";
 import { d1, sqlite } from "./worker.ts";
 import type { Run, RunNews, Viewer } from "../src/domain/types.ts";
 import type { ApiCall } from "../src/worker/mcp.ts";
@@ -159,8 +158,11 @@ t("as interrupted, which is no strike", (db.prepare(`SELECT via FROM events WHER
 await finish("srv");
 t("a run that hands off with its box on leaves its work where it is, for its fresh session", stageOf("t2") === "doing");
 
-const mcp = readFileSync("src/worker/mcp.ts", "utf8");
-t("the guide says what the message means", mcp.includes("**When your box is turned off.**"));
+/* The message carries how to hand off itself (COPL-308): the guide has no Handoffs section to point to. */
+t(
+  "the message says how to write the handoff",
+  text.includes("## Handoff") && ["What changed", "Where things are", "Decisions made", "What's left"].every((p) => text.includes(p)) && !text.includes("guide"),
+);
 
 let failed = 0;
 for (const [name, pass] of cases) {

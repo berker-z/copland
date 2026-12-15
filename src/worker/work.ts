@@ -16,9 +16,11 @@
    on a plain git remote. checks/work.check.ts holds the table both sides are
    tested against (WORK_ROLES), and the daemon's test reads it from here.
 
-   The text is the guide's Code, Stories, Merging and Handoffs sections cut
-   down to what a run acts on. What Copland enforces (leases, sweeps,
-   strikes, who may set review_first) is left to the guide.
+   This is the only place these rules reach an agent (COPL-308): the guide
+   keeps a small core and no longer has Code, Stories, Merging, Leading or
+   Handoffs sections. What Copland enforces (leases, sweeps, strikes, who may
+   set review_first) is said nowhere; docs/AGENT-RULES.md lists every rule
+   and where it lives, for maintainers.
    ========================================================================== */
 
 import { MERGE_LOCK_MAX_MS, queuedNext } from "@/domain/mergeLock";
@@ -123,7 +125,13 @@ function reviewRule(r: RulesInput, what: string): string {
 const SCREENSHOTS =
   "When the work changes what people see (a page, a screen, anything drawn), comment on the task before you land or stop with screenshots of what changed at a desktop width and at 390px, attached with comment_on_task's images; if you can't take them, say so there, and why. For Copland's own repo, daemon/README.md's Screenshots section shows how.";
 
-const TESTS = "Write tests that pin down the behaviour you add, so a later change that breaks it fails.";
+const TESTS =
+  "Write tests that pin down the behaviour you add, so a later change that breaks it fails. If the task's summary shows overlap (other open tasks changing the same files), fetch main early and often and keep your edits there small.";
+
+/** What to do when finished work won't land on main: hand the integration to a fresh run. */
+function stuckRule(key: string, pr: boolean): string {
+  return `If it won't land (a conflict you can't resolve with confidence, or checks you can't get green on the new main), don't force it. Push the branch as it is, create a sibling task \`Integrate ${key} onto main\` (create_task with ${key}'s parent) assigned to yourself, its brief naming the branch, the commits on main it collides with and what you tried, make ${key} depend on it, comment on ${key} with its key and move ${key} to blocked. That task starts from the pushed branch and lands both${pr ? ` (\`Fixes <its key>, fixes ${key}\`)` : ", moving both to done"}.`;
+}
 
 const TURN =
   "Your run ends when your turn does: wait for what you start (checks, CI) inside the call that runs it, and never leave something in the background to come back to. If it is too long to wait for, push what you have, comment where it stands, and move the task to todo.";
@@ -144,6 +152,7 @@ export function workRules(r: RulesInput): string {
     return tail([
       `**Rules for ${r.key}:** a lone code task on ${r.repo}, landed ${pr ? "through its own pull request" : "by fast-forwarding main (no pull requests)"}. Work on a branch named after it, the key lowercased first (\`${r.key.toLowerCase()}-short-title\`), from main as it was when you started: that commit is your base. ${TESTS}`,
       `Finish in this order:\n${numbered(finishing(r, r.key, land))}`,
+      stuckRule(r.key, pr),
       reviewRule(r, pr ? "its PR" : "it"),
       SCREENSHOTS,
     ]);
@@ -161,6 +170,7 @@ export function workRules(r: RulesInput): string {
       `**Rules for ${r.key}:** a story, which you run as a lane on ${r.repo}: its tasks one after another, in one worktree, ${pr ? "landing as one pull request" : "each landed on main by fast-forward (no pull requests)"}. Leave ${r.key} open: it closes when its tasks are done. ${order}`,
       each,
       `Finish ${pr ? "the story" : "each task"} in this order, the merge lock taken by the story:\n${numbered(finishing(r, r.key, land))}`,
+      stuckRule(r.key, pr),
       reviewRule(r, pr ? "the story's PR" : "its tasks"),
       SCREENSHOTS,
       handoffRule(r.key),

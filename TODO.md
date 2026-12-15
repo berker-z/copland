@@ -59,8 +59,8 @@ board doc "orchestration hardening, later".
 - [x] A pre-merge check (COPL-297): `merge_lock { action: check, main }`
       (`GET /api/tasks/:id/merge-check`) verifies the run still holds the
       task and a valid hold, that review_first is off, and that GitHub's
-      main is where the run checked it. The guide has it as the last step
-      before the merge. Advisory: nothing stops a merge made without it.
+      main is where the run checked it. The claim's rules have it as the
+      last step before the merge. Advisory: nothing stops a merge made without it.
 
 ### Which box runs each agent (COPL-262)
 
@@ -334,8 +334,8 @@ docs/DESIGN.md under Touch.
 - [ ] A runtime that calls `finish_run` completed itself, with its task still
       active, isn't caught by the daemon's check for unfinished runs
       (COPL-147): a finished run can't be finished again as failed, so the
-      task stays in doing with nobody on it. The prompt and the guide tell
-      it not to; catching it would take Copland refusing such a finish, or
+      task stays in doing with nobody on it. The prompt and the claim's
+      rules tell it not to; catching it would take Copland refusing such a finish, or
       putting the task back itself.
 - [ ] Boards from before migration 0012 got a backlog stage but no blocked
       one, so agents there can only comment when they need an answer. Add a
